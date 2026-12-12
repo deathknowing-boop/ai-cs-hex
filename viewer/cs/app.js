@@ -1096,7 +1096,7 @@ function poseUnits(r, t) {
   for (const U of units) {
     const p = unitAt(r, U.id, t);
     U.root.position.set(p.x, 0, p.z);
-    U.root.rotation.y = Math.PI / 2 - p.yaw;
+    U.root.rotation.y = Math.PI / 2 - (PLAY && U.id === 0 && p.alive && human ? human.yaw : p.yaw);   // 真人：身体朝向直接跟鼠标，不等下一个 tick
     U.root.scale.setScalar(sizeNow(r, U.id, t));   // 缩小术 / 泰坦巨人（变的那一回合开头有弹性动画）
     U.state = p;
     if (U._chestRef === undefined && U.legs.sp0) U._chestRef = chestRef(U);
@@ -2327,7 +2327,7 @@ function humanAction() {
 function humanCam(out) {
   const u = sim.units[0];
   const fx = Math.cos(human.yaw), fz = Math.sin(human.yaw), rx = -fz, rz = fx;
-  const ex = u.x, ey = RULES.eye + 0.1, ez = u.z;
+  const P0 = units[0].root.position, ex = P0.x, ey = RULES.eye + 0.1, ez = P0.z;   // 用插值后的身体位置（和画出来的人同一个点），不用 20Hz 跳变的引擎坐标：否则人在镜头里一抖一抖
   if (human.scope && u.alive) {
     out.pos.set(ex + fx * 0.3, RULES.eye, ez + fz * 0.3);
   } else {
@@ -2557,7 +2557,7 @@ function renderAt(r, t, seg, camFn) {
   // 镜头被墙逼得贴到人背上时（泰坦体型尤其明显），把离镜头太近的人淡成半透明，别挡满屏幕
   for (const U of units) {
     const sc = r.hex?.scale?.[U.id] ?? 1, d = Math.hypot(camera.position.x - U.root.position.x, CAM_LIFT ? Math.max(0, camera.position.y - 1.75 * sc) : 0, camera.position.z - U.root.position.z);   // 镜头抬高了就不用淡
-    const camOp = window.__camOverride ? 1 : Math.max(0.2, Math.min(1, (d - 0.9 * sc) / (1.4 * sc)));
+    const camOp = window.__camOverride ? 1 : PLAY && U.id === 0 ? (d < 0.75 * sc ? 0.35 : 1) : Math.max(0.2, Math.min(1, (d - 0.9 * sc) / (1.4 * sc)));   // 真人自己：第三人称镜头常年 2 米多，旧公式会让身体在半透明和不透明之间来回闪（虚影）
     const inv = HEX_ON && U.state?.alive && (U.state.flags & 1024) ? 0.18 + 0.06 * Math.sin(t * 9) : 1;   // 海克斯·隐身：半透明，带一点闪
     const op = camOp * inv;
     if (U._op === op) continue;
@@ -2727,7 +2727,7 @@ function framePlay(dt) {
   else if (sim.over) { r = match.rounds[match.rounds.length - 1]; seg = { kind: 'final', segT: 1 }; if (!human.overShown) { human.overShown = true; try { document.exitPointerLock?.(); } catch {} } }
   prep(r);
   const last = (r.frames.length - 1) * tick;
-  const t = seg.kind === 'play' ? Math.max(0, last - tick + acc) : last;
+  const t = seg.kind === 'play' ? Math.max(0, last - tick + Math.min(acc, tick)) : last;
   // 自己死了 → 看队友（导播）
   const camFn = () => sim.units[0].alive && seg.kind === 'play' ? humanCam(camState) : directedCam(r, t, seg.kind === 'final' ? 'final' : 'play', seg.segT);
   renderAt(r, t, seg, camFn);
