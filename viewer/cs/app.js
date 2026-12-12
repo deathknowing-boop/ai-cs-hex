@@ -2211,7 +2211,7 @@ function drawCrosshair(S) {
   text(gunCN(u.id) + (u.walking ? ' · 静步' : '') + (u.crouch > 0.5 ? ' · 蹲' : ''), W / 2, H - 37 * S, 12 * S, '#8a96a8', 'center');
   text(`手雷 ×${u.nades}  [G]`, W / 2, H - 22 * S, 11 * S, u.nades > 0 ? '#c8d2e0' : '#5a6474', 'center');
   // 我的海克斯（右下角，按拿到的顺序）
-  if (HEX_ON) {
+  if (HEX_ON && !pickWait?.first) {
     const mine = (sim.aug?.[0] || []).filter(k => AUGS[k]);
     if (mine.length) {
       const x1 = W - 14 * S, rh = 24 * S, y1 = H - 16 * S - mine.length * rh;
