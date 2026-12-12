@@ -4,7 +4,7 @@
 import { RULES, WEAPONS, CHARS, HITBOX, KNIFE, NADE, MOVE, ECON, BOMB } from './config.mjs';
 const BSTATE = { carried: 0, dropped: 1, planted: 2, defused: 3, exploded: 4 };
 import * as M from './map.mjs';
-import { AUGS, PICK_ROUNDS, modsOf, dealOffer, botPick, augKeys, botReroll, REROLLS } from './hex.mjs';
+import { AUGS, pickRounds, modsOf, dealOffer, botPick, augKeys, botReroll, REROLLS } from './hex.mjs';
 import { STYLE } from './config.mjs';
 const NOMODS = modsOf([]);
 
@@ -101,7 +101,7 @@ export class Sim {
     if (this.econ) { this.money = Array(2 * this.N).fill(ECON.start); this.lossStreak = [0, 0]; }
     // 海克斯：每人身上的强化（整场保留）、生命链接攒下的血量上限、连斩层数
     this.hex = !!this.R.hex;
-    if (this.hex) { if (config.winRounds == null) this.R.winRounds = 5; this.aug = Array.from({ length: 2 * this.N }, () => []); this.bonusHp = Array(2 * this.N).fill(0); this.stacks = Array(2 * this.N).fill(0); this.hexLv = this.R.hex3 ? 3 : this.R.hex2 ? 2 : 1; this.hex2 = this.hexLv >= 2; this.rabbit = Array(2 * this.N).fill(0); this.marchD = Array(2 * this.N).fill(0); this.rerolls = Array(2 * this.N).fill(this.hexLv >= 3 ? REROLLS : 0); }
+    if (this.hex) { if (config.winRounds == null) this.R.winRounds = 5; this.aug = Array.from({ length: 2 * this.N }, () => []); this.bonusHp = Array(2 * this.N).fill(0); this.stacks = Array(2 * this.N).fill(0); this.hexLv = this.R.hex4 ? 4 : this.R.hex3 ? 3 : this.R.hex2 ? 2 : 1; this.growS = Array(2 * this.N).fill(0); this.giantS = Array(2 * this.N).fill(0); this.hex2 = this.hexLv >= 2; this.rabbit = Array(2 * this.N).fill(0); this.marchD = Array(2 * this.N).fill(0); this.rerolls = Array(2 * this.N).fill(this.hexLv >= 3 ? REROLLS : 0); }
     this.startRound();
   }
 
@@ -120,7 +120,7 @@ export class Sim {
     for (const team of this.teams) team.lineup.forEach((c, i) => {
       const sp = M.spawnFor(this.sides[team.id], i);
       const id = team.id * this.N + i, gun = buy ? buy.loadout[id].gun : CHARS[c].gun, w = WEAPONS[gun];
-      const m = this.hex ? modsOf(this.aug[id], this.bonusHp[id], !!this.R.bigSize, this.hexLv) : this.bomb ? { ...NOMODS, ...(STYLE[c]?.m || {}) } : NOMODS;   // 经典爆破：选手风格
+      const m = this.hex ? this.mods(id) : this.bomb ? { ...NOMODS, ...(STYLE[c]?.m || {}) } : NOMODS;   // 经典爆破：选手风格
       this.units.push({
         id, team: team.id, char: c, gun, x: sp.x, z: sp.z, vx: 0, vz: 0,
         yaw: this.sides[team.id] === 0 ? 0 : Math.PI, pitch: 0, hp: m.hp, maxHp: m.hp, alive: true, m,
@@ -401,6 +401,19 @@ export class Sim {
   }
   magOf(u) { return Math.round(WEAPONS[u.gun].mag * u.m.mag); }
   // 海克斯的伤害倍数：连斩层数、背水一战
+  // 海克斯：按当前卡和整场叠的层数算属性
+  mods(id) { return modsOf(this.aug[id], this.bonusHp[id], !!this.R.bigSize, this.hexLv, this.hexLv >= 4 ? { grow: this.growS[id], giant: this.giantS[id] } : null); }
+  // 第四版：层数变了，当场重算属性（血量上限涨多少就补多少血，体型马上变）
+  restack(u) {
+    const old = u.m; u.m = this.mods(u.id);
+    const dh = u.m.hp - old.hp; u.maxHp += dh; if (u.alive) u.hp = Math.max(1, Math.min(u.maxHp, u.hp + Math.max(0, dh)));
+  }
+  addStack(u, k, n) {
+    const S = k === 'grow' ? this.growS : this.giantS, cap = k === 'grow' ? 80 : 6, before = S[u.id];
+    S[u.id] = Math.min(cap, before + n); if (S[u.id] === before) return;
+    this.restack(u);
+    if (k === 'giant' || Math.floor(S[u.id] / 10) > Math.floor(before / 10) || n > 1) this.ev({ e: 'hex', k, id: u.id, n: S[u.id], sc: r3(u.m.scale), hp: Math.ceil(u.maxHp) });
+  }
   dmgMul(u) { return (1 + (this.hexLv >= 3 ? 0.1 : 0.08) * (this.stacks?.[u.id] || 0)) * (u.m.last && u.hp < u.maxHp * 0.35 ? 1.5 : 1) * (u.m.dmg || 1); }
   // 海克斯第二批的移速：肾上腺素、狡兔层数、八门遁甲爆种 / 虚弱
   hexSpd(u) { return (u.m.adren && u.hp < 50 ? 1.35 : 1) * (1 + 0.06 * (this.rabbit?.[u.id] || 0)) * (u.m.march ? 1 + Math.min(0.6, 0.05 * Math.floor(this.marchD[u.id] / 30)) : 1) * (u.octoT > 0 ? 1.5 : u.weakT > 0 ? 0.7 : 1); }
@@ -569,7 +582,8 @@ export class Sim {
       const before = v.hp;
       if (before <= 0) continue;
       if (v.m.leap && v.air) continue;   // 腾空：人在空中不受伤害
-      if (v.m.buddha && p.part !== 'head') p.dmg *= 0.15;   // 不动明王
+      if (v.m.buddha && p.part !== 'head') p.dmg *= this.hexLv >= 4 ? 0.2 : 0.15;
+      if (v.m.armor) p.dmg *= 1 - v.m.armor;   // 钢铁壁垒   // 不动明王
       if (v.weakT > 0) p.dmg *= 1.4;   // 八门遁甲的虚弱期
       if (this.hexLv >= 3 && this.ping[1 - v.team]?.[v.id] > this.time && p.gun !== 'bomb') p.dmg *= 1.2;   // 声呐标记：挨打 +20%
       const d = Math.min(before, p.dmg);
@@ -580,6 +594,10 @@ export class Sim {
       const att = this.units[p.by];
       if (att.m.leech && att.alive && att.team !== v.team) att.hp = Math.min(att.maxHp, att.hp + d * att.m.leech);   // 吸血鬼
       this.ev({ e: 'damage', by: p.by, to: p.to, dmg: Math.round(p.dmg), part: p.part, hp: Math.max(0, Math.ceil(v.hp)), ...(p.gun ? { gun: p.gun } : {}), ...(p.back ? { back: true } : {}) });
+      if (this.hexLv >= 4 && att.team !== v.team && !world) {
+        (v.hitBy ??= new Set()).add(att.id);
+        if (att.m.grow && att.alive && !p.gun) this.addStack(att, 'grow', 1);   // 暴食成长：子弹每命中 +1 层
+      }
       if (this.hexLv >= 3 && att.team !== v.team) {
         // 腾空：挨打自动起跳
         if (v.m.leap && v.hp > 0 && !v.air && this.time >= (v.leapCd || 0)) { v.leapCd = this.time + 1.6; v.air = true; v.vy = MOVE.jumpV * 1.4; v.crouch = 0; this.ev({ e: 'hex', k: 'leap', id: v.id }); }
@@ -604,6 +622,11 @@ export class Sim {
         this.ev({ e: 'kill', by: p.by, id: v.id, head: p.part === 'head', gun: p.gun || by.gun, dist: r2(Math.hypot(by.x - v.x, by.z - v.z)), ...(p.back ? { back: true } : {}) });
         if (!world && this.bomb && v.id === this.bombS.carrier && this.bombS.state === 'carried') this.bombS.killer = p.by;
         if (by.m.streak && by.team !== v.team && this.stacks[p.by] < 8) { this.stacks[p.by]++; this.ev({ e: 'hex', k: 'streak', id: p.by, n: this.stacks[p.by] }); }
+        if (this.hexLv >= 4 && !world && by.team !== v.team) {
+          if (by.m.grow && by.alive) this.addStack(by, 'grow', 6);
+          // 巨像觉醒：击杀或助攻（这回合打过他）都算
+          for (const a of new Set([p.by, ...(v.hitBy || [])])) { const o = this.units[a]; if (o?.alive && o.team !== v.team && o.m.giant) this.addStack(o, 'giant', 1); }
+        }
         if (!world && by.team !== v.team && by.alive) {
           if (by.m.rabbit) { this.rabbit[p.by]++; this.ev({ e: 'hex', k: 'rabbit', id: p.by, n: this.rabbit[p.by] }); }
           if (by.m.recycle) { by.maxHp += 35; by.hp = Math.min(by.maxHp, by.hp + 35); this.bonusHp[p.by] += 35; this.ev({ e: 'hex', k: 'recycle', id: p.by }); }
@@ -613,7 +636,7 @@ export class Sim {
             if (pool.length) {
               const a = pool[Math.floor(this.rng() * pool.length)], old = by.m;
               own.push(a); by.jjkN = (by.jjkN || 0) + 1;
-              by.m = modsOf(own, this.bonusHp[p.by], !!this.R.bigSize, this.hexLv);
+              by.m = this.mods(p.by);
               const dh = by.m.hp - old.hp; by.maxHp += dh; by.hp = Math.max(1, Math.min(by.maxHp, by.hp + Math.max(0, dh))); by.nades += Math.max(0, by.m.nades - old.nades);
               this.ev({ e: 'hex', k: 'jjk', id: p.by, from: v.id, a });
             }
@@ -638,6 +661,7 @@ export class Sim {
         ? [r2(v.x), r2(v.z), r3(v.yaw), r3(v.pitch), Math.ceil(v.hp), r2(Math.hypot(v.vx, v.vz)), (v.reloadT > 0 ? 1 : 0) | (v.walking ? 2 : 0) | (v.firedNow ? 4 : 0) | (v.tagT > 0 ? 8 : 0) | (v.holdT > 0 && v.hold === 'knife' ? 16 : 0) | (v.holdT > 0 && v.hold === 'nade' ? 32 : 0) | (v.air ? 64 : 0) | (v.spin > 0 ? 128 : 0) | (v.act === 'plant' ? 256 : 0) | (v.act === 'defuse' ? 512 : 0) | (v.m.invis && v.sinceShot > (this.hexLv >= 3 ? 0.8 : 1.2) ? 1024 : 0) | (v.octoT > 0 ? 2048 : 0) | (v.weakT > 0 ? 4096 : 0) | (v.blindT > this.time ? 8192 : 0) | (v.m.leap && v.air ? 16384 : 0), v.ammo, r2(v.y), r2(v.crouch)]
         : [r2(v.x), r2(v.z), r3(v.yaw), 0, 0, 0, 0, 0, 0, r2(v.crouch)];
       if (this.hex) u[v.id][10] = Math.ceil(v.maxHp);   // 海克斯：血量上限会涨
+      if (this.hexLv >= 4) u[v.id][11] = r3(v.m.scale);   // 第四版：体型回合中途也会变
     }
     const f = { t: r2(this.time), u, vis: [[...this.vis[0]], [...this.vis[1]]] };
     if (this.bomb) { const b = this.bombS; f.bomb = [BSTATE[b.state], r2(b.x), r2(b.z), b.state === 'carried' ? b.carrier : -1, r2(b.state === 'planted' ? (b.defT > 0 ? b.defT / b.defNeed : 0) : b.plantT / BOMB.plant), b.state === 'planted' ? r2(b.at - this.time) : -1]; }
@@ -756,7 +780,7 @@ export class Sim {
   // —— 海克斯：选卡阶段（第 1/2/4/6/8 回合开始前）——
   // 结果记在 round.hex：{ offers: {id: [a,b,c]}, picks: {id: key}, gained: {id: [额外拿到的]} }
   hexPhase() {
-    if (!PICK_ROUNDS.includes(this.round)) return { offers: null, picks: null, gained: null };
+    if (!pickRounds(this.hexLv).includes(this.round)) return { offers: null, picks: null, gained: null };
     const offers = {}, picks = {}, gained = {}, rerolled = {};
     const lineup = this.teams.flatMap(t => t.lineup);
     for (let id = 0; id < 2 * this.N; id++) {
@@ -767,7 +791,7 @@ export class Sim {
       let p = this.R.hexPick?.(id, offers[id], this.aug[id].slice(), this.round, this.rerolls[id]);
       while (true) {
         const ext = p === 'reroll' || offers[id].includes(p);
-        const want = p === 'reroll' || (!ext && botReroll(this.seed, this.round, id, gun, offers[id], this.rerolls[id]));
+        const want = p === 'reroll' || (!ext && botReroll(this.seed, this.round, id, gun, offers[id], this.rerolls[id], this.hexLv, this.aug[id]));
         if (!want || this.rerolls[id] <= 0) break;
         this.rerolls[id]--; n++;
         (rerolled[id] ??= []).push(offers[id]);
@@ -812,7 +836,7 @@ export class Sim {
       if (u.octoT > 0 && (u.octoT -= dt) <= 0) { u.maxHp -= u.octoHp; u.hp = Math.min(u.hp, u.maxHp); u.weakT = this.hexLv >= 3 ? 3 : 5; this.ev({ e: 'hex', k: 'octo_end', id: u.id }); }
       else if (u.weakT > 0) u.weakT -= dt;
       if (u.alive && u.m.octo && !u.octoUsed && [...this.vis[u.team]].some(i => Math.hypot(this.units[i].x - u.x, this.units[i].z - u.z) < 30)) {
-        u.octoUsed = true; const V3 = this.hexLv >= 3; u.octoT = V3 ? 8 : 6; u.octoHp = V3 ? 200 : 100; u.maxHp += u.octoHp; u.hp += u.octoHp; this.ev({ e: 'hex', k: 'octo', id: u.id });
+        u.octoUsed = true; const V3 = this.hexLv >= 3; u.octoT = u.m.octoDur || (V3 ? 8 : 6); u.octoHp = u.m.octoHp || (V3 ? 200 : 100); u.maxHp += u.octoHp; u.hp += u.octoHp; this.ev({ e: 'hex', k: 'octo', id: u.id });
       }
     }
     if (this.hex2) {

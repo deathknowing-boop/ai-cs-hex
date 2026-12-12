@@ -5,8 +5,33 @@
 import { makeRng, hashSeed } from './sim.mjs';
 
 export const PICK_ROUNDS = [1, 2, 4, 6, 8];
+// 第四版（12-13，对照参考视频「同一张卡能升 I→II→III、数字越滚越大」）：前 5 回合每回合选、之后隔一回合选，一共 7 次
+export const PICK_ROUNDS4 = [1, 2, 3, 4, 5, 7, 9];
+export const pickRounds = (lv) => lv >= 4 ? PICK_ROUNDS4 : PICK_ROUNDS;
 // 每个选卡回合：三种稀有度的权重
 const TIER_W = { 1: [1, 0, 0], 2: [0.65, 0.35, 0], 4: [0.2, 0.6, 0.2], 6: [0, 0.55, 0.45], 8: [0, 0.4, 0.6] };
+const TIER_W4 = { 1: [1, 0, 0], 2: [0.6, 0.4, 0], 3: [0.35, 0.55, 0.1], 4: [0.15, 0.6, 0.25], 5: [0.05, 0.55, 0.4], 7: [0, 0.5, 0.5], 9: [0, 0.4, 0.6] };
+const tierW = (round, lv) => lv >= 4 ? TIER_W4[round] || TIER_W4[9] : TIER_W[round] || TIER_W[8];
+// 能升级的卡：再抽到一次就升一级（最多 III），数值按下表走（第四版才有）
+export const MAXLV = 3;
+const UPG = {
+  tank: { hp: [60, 150, 300] }, swift: { spd: [1.2, 1.35, 1.5] }, mag: { mag: [1.5, 2, 2.6] }, foot: { foot: [20, 40, 70] },
+  steady: { spread: [0.6, 0.45, 0.32] }, leech: { leech: [0.25, 0.35, 0.5] }, regen: { regen: [8, 16, 30] }, reload: { reload: [0.5, 0.35, 0.22] },
+  nade2: { nades: [2, 3, 5], nadeDmg: [1.4, 1.6, 1.85] }, headhunter: { head: [7, 9, 12] }, rof: { rof: [1.6, 1.85, 2.1] }, chicken: { chicken: [3, 6, 9] },
+  octo: { octoDur: [8, 10, 12], octoHp: [200, 320, 480] }, armor: { armor: [0.1, 0.18, 0.28] },
+};
+export const canUpg = (k) => !!UPG[k];
+export const lvOfAug = (list, k) => list.filter(a => a === k).length;
+const UPG_TXT = {
+  tank: (v) => `生命上限 +${v.hp}`, swift: (v) => `移动速度 +${Math.round(v.spd * 100 - 100)}%`, mag: (v) => `弹匣容量 +${Math.round(v.mag * 100 - 100)}%`,
+  foot: (v) => `打中腿每发额外 +${v.foot} 伤害`, steady: (v) => `子弹散布 -${Math.round(100 - v.spread * 100)}%`, leech: (v) => `造成伤害的 ${Math.round(v.leech * 100)}% 转成自己的血`,
+  regen: (v) => `3 秒没挨打，每秒回 ${v.regen} 血`, reload: (v) => `换弹时间 -${Math.round(100 - v.reload * 100)}%`, nade2: (v) => `每回合多 ${v.nades} 颗高爆雷，雷伤 +${Math.round(v.nadeDmg * 100 - 100)}%`,
+  headhunter: (v) => `爆头伤害倍率 ×4 → ×${v.head}，散布 -25%`, rof: (v) => `射速 +${Math.round(v.rof * 100 - 100)}%`, chicken: (v) => `每回合放出 ${v.chicken} 只自爆小鸡冲向敌人（每只 28 伤害）`,
+  armor: (v) => `受到的所有伤害 -${Math.round(v.armor * 100)}%`,
+  octo: (v) => `每回合第一次看见敌人时爆种 ${v.octoDur} 秒：移速 ×1.5、射速 ×1.6、+${v.octoHp} 临时血；之后虚弱 3 秒`,
+};
+const upgVal = (k, L) => Object.fromEntries(Object.entries(UPG[k]).map(([f, a]) => [f, a[Math.min(MAXLV, L) - 1]]));
+export const ROMAN = ['', 'I', 'II', 'III'];
 
 // fx：在 modsOf 里怎么改属性
 export const AUGS = {
@@ -57,6 +82,10 @@ export const AUGS = {
   leap: { tier: 2, v3: true, name: '腾空', tag: '空中无敌', icon: '🦘', desc: '人在空中时不受伤害；挨打时自动起跳（冷却 2.5 秒）' },
   twineng: { tier: 3, v3: true, name: '双引擎过载', tag: '坦克 + 缩小', icon: '⚙️', desc: '立刻获得坦克引擎和缩小术：血厚伤害高，身体反而变小' },
   jjk: { tier: 3, v3: true, name: '咒灵操术', tag: '杀谁吸谁', icon: '👹', desc: '每击杀一个敌人，立刻吸收他身上一张你没有的海克斯（每回合最多 2 张）' },
+  // —— 第四批（12-13，「越打越大」：命中、击杀叠层，整场保留；只在 config.hex4 打开时进卡池）——
+  grow: { tier: 2, v4: true, name: '暴食成长', tag: '越打越大', icon: '🍖', desc: '子弹每命中敌人 +1 层、击杀 +6 层（整场保留，最多 80 层）：每层生命上限 +3、体型 +0.5%' },
+  armor: { tier: 1, v4: true, name: '钢铁壁垒', tag: '全减伤', icon: '🧱', desc: '受到的所有伤害 -10%（可升级）' },
+  giant: { tier: 3, v4: true, name: '巨像觉醒', tag: '杀一个大一圈', icon: '🗻', desc: '体型 ×1.15；每参与一次击杀 +1 层（整场保留，最多 6 层）：每层体型 +10%、生命上限 +60、伤害 +5%' },
 };
 // 每人整场能刷新几次卡（第三批起）
 export const REROLLS = 2;
@@ -74,14 +103,19 @@ const DESC3 = {
   boom: '倒下时原地爆炸：半径 7.5 米，300 伤害', copy: '复制对面两张强化（自己没有的）', streak: '每次击杀伤害 +10%，最多 8 层，整场保留',
   leap: '人在空中时不受伤害；挨打时自动高高跳起（冷却 1.6 秒）', march: '每跑 30 米移速 +5%（最多 +60%），整场保留',
 };
-export const descOf = (k, big, lv = 1) => lv >= 3 && DESC3[k] ? DESC3[k] : !big ? AUGS[k].desc : k === 'titan' ? AUGS[k].desc.replace('×1.35', '×1.6') : k === 'shrink' ? AUGS[k].desc.replace('35%', '50%') : AUGS[k].desc;
+// 第四版卡面说明（会升级的卡用 UPG_TXT 现算）
+const DESC4 = {};
+// L：这张卡升到第几级（第四版）；>1 时说明写升级后的累计数值
+export const descOf = (k, big, lv = 1, L = 1) => lv >= 4 && UPG[k] ? UPG_TXT[k](upgVal(k, L)) : lv >= 4 && DESC4[k] ? DESC4[k] : descOf3(k, big, lv);
+const descOf3 = (k, big, lv = 1) => lv >= 3 && DESC3[k] ? DESC3[k] : !big ? AUGS[k].desc : k === 'titan' ? AUGS[k].desc.replace('×1.35', '×1.6') : k === 'shrink' ? AUGS[k].desc.replace('35%', '50%') : AUGS[k].desc;
 export const TIER_CN = { 1: '白银', 2: '黄金', 3: '棱彩' };
 
 // 一个人身上所有强化合起来的属性
 // big=true：5v5 起用的夸张体型（泰坦 ×1.6、缩小 ×0.5），老对局不传、保持 1.35 / 0.65，回放可复现
 // lv>=3：12-13 平衡调整后的数值（300 局统计：缩小术 / 坦克引擎偏强，回归基本功 / 爆头 / 射速 / 音速偏弱），老对局不变
-export function modsOf(list, bonusHp = 0, big = false, lv = 1) {
-  const V3 = lv >= 3;
+// st：第四版整场叠的层数 { grow: 暴食成长层数, giant: 巨像觉醒层数 }
+export function modsOf(list, bonusHp = 0, big = false, lv = 1, st = null) {
+  const V3 = lv >= 3, V4 = lv >= 4;
   const has = (k) => list.includes(k);
   const m = {
     hp: 100 + bonusHp, spd: 1, mag: 1, foot: 0, spread: 1, leech: 0, regen: 0, reload: 1, nades: 0, nadeDmg: 1, head: 4, rof: 1,
@@ -89,8 +123,17 @@ export function modsOf(list, bonusHp = 0, big = false, lv = 1) {
     scale: 1, last: has('last'), knifeOnly: has('basics'), knifeMul: 1, buddha: has('buddha'), boom: has('boom'),
     adren: has('adren'), nadegen: has('nadegen'), rabbit: has('rabbit'), sonar: has('sonar'), recycle: has('recycle'), dmg: 1,
     gravity: has('gravity'), magic: has('magic'), phoenix: has('phoenix'), octo: has('octo'), invis: has('invis'),
-    march: has('march'), flashchain: has('flashchain'), leap: has('leap'), jjk: has('jjk'),
+    march: has('march'), flashchain: has('flashchain'), leap: has('leap'), jjk: has('jjk'), grow: has('grow'), giant: has('giant'),
   };
+  // 第四版：会升级的卡按等级取值，取完就从 list 里拿掉，下面的老写法不再重复算
+  if (V4) {
+    for (const k of Object.keys(UPG)) { const L = lvOfAug(list, k); if (!L) continue; const v = upgVal(k, L);
+      if (k === 'tank') m.hp += v.hp; else if (k === 'nade2') { m.nades += v.nades; m.nadeDmg = v.nadeDmg; } else if (k === 'headhunter') { m.head = v.head; m.spread *= 0.75; } else if (k === 'swift') m.spd *= v.spd; else if (k === 'octo') { m.octoDur = v.octoDur; m.octoHp = v.octoHp; } else m[k === 'chicken' ? 'chicken' : Object.keys(v)[0]] = Object.values(v)[0]; }
+    list = list.filter(k => !UPG[k]);
+    const g = Math.min(80, st?.grow || 0), e = Math.min(6, st?.giant || 0);
+    if (has('grow')) { m.hp += 3 * g; m.scale *= 1 + 0.005 * g; }
+    if (has('giant')) { m.scale *= 1.15 * (1 + 0.1 * e); m.hp += 60 * e; m.dmg *= 1 + 0.05 * e; }
+  }
   if (has('tank')) m.hp += V3 ? 60 : 100;
   if (has('swift')) m.spd *= 1.2;
   if (has('mag')) m.mag = 1.5;
@@ -110,32 +153,38 @@ export function modsOf(list, bonusHp = 0, big = false, lv = 1) {
   if (has('gravity')) { m.nades += V3 ? 2 : 1; if (V3) m.nadeDmg *= 1.4; }
   if (has('twineng') && V3) { m.hp += 80; m.dmg *= 1.1; }
   if (has('sonic')) { m.spd *= 1.8; if (V3) { m.hp += 80; m.spread *= 0.8; } }
+  if (V4) m.scale = Math.max(0.45, Math.min(2.5, m.scale));   // 第四版层数能叠很高：封顶，不然地图卡不下
   return m;
 }
 
 // 每个角色偏好的强化（bot 选卡用；真实 AI 接进来以后换成模型自己选）
 const LIKE = {
-  sniper: ['headhunter', 'steady', 'wall', 'revive', 'buddha', 'magic', 'invis', 'sonar', 'leap'],
-  shotgun: ['swift', 'basics', 'titan', 'leech', 'last', 'rof', 'sonic', 'octo', 'adren', 'rabbit', 'march', 'leap'],
-  smg: ['swift', 'leech', 'rof', 'mag', 'streak', 'rabbit', 'sonic', 'invis', 'octo', 'march', 'flashchain', 'jjk'],
-  minigun: ['mag', 'reload', 'titan', 'leech', 'tank', 'tankeng', 'recycle', 'phoenix', 'twineng', 'flashchain'],
+  sniper: ['giant', 'headhunter', 'steady', 'wall', 'revive', 'buddha', 'magic', 'invis', 'sonar', 'leap'],
+  shotgun: ['armor', 'grow', 'giant', 'swift', 'basics', 'titan', 'leech', 'last', 'rof', 'sonic', 'octo', 'adren', 'rabbit', 'march', 'leap'],
+  smg: ['grow', 'swift', 'leech', 'rof', 'mag', 'streak', 'rabbit', 'sonic', 'invis', 'octo', 'march', 'flashchain', 'jjk'],
+  minigun: ['armor', 'grow', 'giant', 'mag', 'reload', 'titan', 'leech', 'tank', 'tankeng', 'recycle', 'phoenix', 'twineng', 'flashchain'],
   deagle: ['headhunter', 'steady', 'rof', 'streak', 'magic', 'jjk'],
-  ar: ['rof', 'headhunter', 'streak', 'steady', 'mag', 'magic', 'recycle', 'gravity', 'flashchain', 'jjk'],
+  ar: ['grow', 'rof', 'headhunter', 'streak', 'steady', 'mag', 'magic', 'recycle', 'gravity', 'flashchain', 'jjk'],
 };
 const pickRng = (seed, round, id) => makeRng(hashSeed(seed, 'hex', round, id));
 
 // 发 3 张卡：按本回合稀有度权重，各抽一张不重复、自己没有的
 // v2=true：第二批卡也进池子（config.hex2）
 // v：卡池版本（false/1 老卡；true/2 加第二批；3 再加第三批）
-export const augKeys = (v) => { const lv = v === true ? 2 : v || 1; return Object.keys(AUGS).filter(a => AUGS[a].v3 ? lv >= 3 : AUGS[a].v2 ? lv >= 2 : true); };
+export const augKeys = (v) => { const lv = v === true ? 2 : v || 1; return Object.keys(AUGS).filter(a => AUGS[a].v4 ? lv >= 4 : AUGS[a].v3 ? lv >= 3 : AUGS[a].v2 ? lv >= 2 : true); };
 // reroll：第几次刷新（0 = 原始发牌）；刷新后的牌换一个随机种子
 export function dealOffer(seed, round, id, owned, v2 = false, reroll = 0) {
-  const rng = reroll ? makeRng(hashSeed(seed, 'hexre', round, id, reroll)) : pickRng(seed, round, id), W = TIER_W[round] || TIER_W[8];
+  const lv = v2 === true ? 2 : v2 || 1;
+  const rng = reroll ? makeRng(hashSeed(seed, 'hexre', round, id, reroll)) : pickRng(seed, round, id), W = tierW(round, lv);
   const out = [], KEYS = augKeys(v2);
+  // 第四版：已有、还没满级的可升级卡也能再发（= 升级），并且三张里至少有一张是升级（只要手里有能升的）
+  const free = (a) => lv >= 4 ? (!owned.includes(a) || (UPG[a] && lvOfAug(owned, a) < MAXLV)) : !owned.includes(a);
+  const ups = lv >= 4 ? [...new Set(owned)].filter(a => UPG[a] && lvOfAug(owned, a) < MAXLV) : [];
   for (let k = 0; k < 3; k++) {
     let r = rng() * (W[0] + W[1] + W[2]), tier = r < W[0] ? 1 : r < W[0] + W[1] ? 2 : 3;
-    let pool = KEYS.filter(a => AUGS[a].tier === tier && !owned.includes(a) && !out.includes(a));
-    if (!pool.length) pool = KEYS.filter(a => !owned.includes(a) && !out.includes(a));
+    if (k === 2 && ups.length && !out.some(a => owned.includes(a)) && rng() < 0.7) { const c = ups.filter(a => !out.includes(a)); if (c.length) { out.push(c[Math.floor(rng() * c.length)]); continue; } }
+    let pool = KEYS.filter(a => AUGS[a].tier === tier && free(a) && !out.includes(a));
+    if (!pool.length) pool = KEYS.filter(a => free(a) && !out.includes(a));
     out.push(pool[Math.floor(rng() * pool.length)]);
   }
   return out;
@@ -152,20 +201,21 @@ export function botPick(seed, round, id, gun, offer, owned) {
     if (a === 'buddha' && owned.includes('shrink')) s += 2;
     if (a === 'invis' && owned.includes('basics')) s += 3;
     if (a === 'sonic' && owned.includes('basics')) s += 2;
+    if (owned.includes(a)) s += 2.5 + lvOfAug(owned, a);   // 第四版：升级自己已有的卡（越高级越想凑满）
     if (s > bs) { bs = s; best = a; }
   }
   return best;
 }
 // 规则 bot 要不要刷新：手里还有刷新次数，而且这三张里既没有本回合能出的最高稀有度、也没有和自己枪搭的
-export function botReroll(seed, round, id, gun, offer, left) {
+export function botReroll(seed, round, id, gun, offer, left, lv = 3, owned = null) {
   if (left <= 0) return false;
-  const W = TIER_W[round] || TIER_W[8], top = W[2] > 0 ? 3 : W[1] > 0 ? 2 : 1;
-  const good = offer.some(a => AUGS[a].tier >= top || (LIKE[gun] || []).includes(a));
+  const W = tierW(round, lv), top = W[2] > 0 ? 3 : W[1] > 0 ? 2 : 1;
+  const good = offer.some(a => AUGS[a].tier >= top || (LIKE[gun] || []).includes(a) || (owned || []).includes(a));
   return !good && pickRng(seed, round, id + 300)() < 0.85;
 }
 // 卡面分类（照参考视频「稀有度 / 分类」的写法）
 export const CAT = {
-  tank: '生存', regen: '生存', leech: '生存', revive: '生存', phoenix: '生存', recycle: '生存', link: '生存', buddha: '生存', titan: '生存', tankeng: '生存', twineng: '生存',
+  tank: '生存', regen: '生存', leech: '生存', revive: '生存', phoenix: '生存', recycle: '生存', link: '生存', buddha: '生存', titan: '生存', tankeng: '生存', grow: '成长', giant: '成长', armor: '生存', twineng: '生存',
   swift: '机动', rabbit: '机动', adren: '机动', sonic: '机动', march: '机动', leap: '机动', shrink: '机动',
   mag: '火力', foot: '火力', steady: '火力', reload: '火力', headhunter: '火力', rof: '火力', streak: '火力', last: '火力', magic: '火力', basics: '火力', octo: '火力',
   nade2: '投掷', cluster: '投掷', chicken: '投掷', gravity: '投掷', nadegen: '投掷', boom: '投掷',

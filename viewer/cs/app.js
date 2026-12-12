@@ -16,7 +16,7 @@ import { create as tacticBot } from '../../cs/bots/tactic.mjs';
 import { PLAN_NAME } from '../../cs/bots/bomb_brain.mjs';
 import * as MAP from '../../cs/engine/map.mjs';
 import { CHARS, WEAPONS, RULES, STYLE } from '../../cs/engine/config.mjs';
-import { AUGS, TIER_CN, PICK_ROUNDS, dealOffer, descOf, CAT, REROLLS } from '../../cs/engine/hex.mjs';
+import { AUGS, TIER_CN, pickRounds, dealOffer, descOf, CAT, REROLLS, ROMAN, lvOfAug } from '../../cs/engine/hex.mjs';
 import { buildWorld, loadModels } from './world.js';
 import { buildDust } from './world_dust.js';
 import { makeGun, makeKnife, makeNade, gunKind, KIND_CN, GUN_MATS } from './guns.js';
@@ -53,7 +53,7 @@ const A = (Q.get('A') || (FIVE ? 'feiyu,doubao,qwen,glm,grok' : 'feiyu,doubao,gr
 const nameA = Q.get('nameA') || teamName(A), nameB = Q.get('nameB') || teamName(B);
 function teamName(l) { return l.map(c => CHARS[c]?.name || c).join(' · '); }
 let sim = null, bots = null, human = null, makeSim = null, pickWait = null; const hexChoice = {}, hexRe = {};   // hexRe[回合] = 这回合真人刷新了几次
-const HEX_LV = +(new URLSearchParams(location.search).get('hexv') || 3);   // 真人模式的卡池版本（3 = 全部卡 + 刷新）
+const HEX_LV = +(new URLSearchParams(location.search).get('hexv') || 4);   // 真人模式的卡池版本（3 = 全部卡 + 刷新；4 = 卡能升级 + 越打越大）
 const reLeft = () => (HEX_LV >= 3 ? REROLLS : 0) - Object.values(hexRe).reduce((a, b) => a + b, 0);
 let match;   // { teams, rounds, score, stats, over }
 if (PLAY) {
@@ -63,11 +63,11 @@ if (PLAY) {
   // 海克斯：你自己选卡。第 1 回合的卡在开局菜单前选（选完按同一种子重建对局）；之后每个选卡回合，回合结束时先停住，选完再开下一回合
   makeSim = () => {
     const calls = {};   // 引擎每发一次牌问一次：前 hexRe[round] 次回答「刷新」，之后回答选中的卡
-    sim = new Sim({ seed, teams: [{ name: '你的队', lineup: mine }, { name: nameB, lineup: B }], humans: [0], config: { econ: ECON_ON, hex: HEX_ON, hex2: HEX_ON && HEX_LV >= 2, hex3: HEX_ON && HEX_LV >= 3, bomb: BOMB_Q, map: MAP_Q, bigSize: FIVE, hexPick: (id, offer, owned, round) => { if (id !== 0 || hexChoice[round] == null) return undefined; const c = calls[round] = (calls[round] || 0) + 1; return c <= (hexRe[round] || 0) ? 'reroll' : hexChoice[round]; } } });
+    sim = new Sim({ seed, teams: [{ name: '你的队', lineup: mine }, { name: nameB, lineup: B }], humans: [0], config: { econ: ECON_ON, hex: HEX_ON, hex2: HEX_ON && HEX_LV >= 2, hex3: HEX_ON && HEX_LV >= 3, hex4: HEX_ON && HEX_LV >= 4, bomb: BOMB_Q, map: MAP_Q, bigSize: FIVE, hexPick: (id, offer, owned, round) => { if (id !== 0 || hexChoice[round] == null) return undefined; const c = calls[round] = (calls[round] || 0) + 1; return c <= (hexRe[round] || 0) ? 'reroll' : hexChoice[round]; } } });
     bots = [tacticBot(sim.startInfo(0), { style: 'mixed' }), tacticBot(sim.startInfo(1), { style: Q.get('style') || 'mixed' })];
     if (HEX_ON) {
       const orig = sim.startRound.bind(sim);
-      sim.startRound = () => { const R = sim.round + 1; if (PICK_ROUNDS.includes(R) && hexChoice[R] == null) { pickWait = { round: R, seed, owned: sim.aug[0].slice(), offer: dealOffer(seed, R, 0, sim.aug[0], HEX_LV), resume: orig }; return; } orig(); };
+      sim.startRound = () => { const R = sim.round + 1; if (pickRounds(HEX_LV).includes(R) && hexChoice[R] == null) { pickWait = { round: R, seed, owned: sim.aug[0].slice(), offer: dealOffer(seed, R, 0, sim.aug[0], HEX_LV), resume: orig }; return; } orig(); };
     }
   };
   makeSim();
@@ -78,7 +78,7 @@ if (PLAY) {
   match = await (await fetch(Q.get('r'))).json();
   MAP.useMap(match.map?.name || 'tokyo');
 } else {
-  const s = new Sim({ seed: +(Q.get('seed') || 7), teams: [{ name: nameA, lineup: A }, { name: nameB, lineup: B }], config: { econ: ECON_ON, hex: HEX_ON, hex2: HEX_ON && HEX_LV >= 2, hex3: HEX_ON && HEX_LV >= 3, bomb: BOMB_Q, map: MAP_Q, bigSize: FIVE } });
+  const s = new Sim({ seed: +(Q.get('seed') || 7), teams: [{ name: nameA, lineup: A }, { name: nameB, lineup: B }], config: { econ: ECON_ON, hex: HEX_ON, hex2: HEX_ON && HEX_LV >= 2, hex3: HEX_ON && HEX_LV >= 3, hex4: HEX_ON && HEX_LV >= 4, bomb: BOMB_Q, map: MAP_Q, bigSize: FIVE } });
   const b = [tacticBot(s.startInfo(0), { style: Q.get('sa') || 'mixed' }), tacticBot(s.startInfo(1), { style: Q.get('sb') || 'mixed' })];
   let guard = 0;
   while (!s.over && guard++ < 100000) s.step([0, 1].map(t => b[t](s.observe(t))));
@@ -479,7 +479,7 @@ function unitAt(r, id, t) {
   const i0 = Math.floor(fi), i1 = Math.min(r.frames.length - 1, i0 + 1), k = fi - i0;
   const a = r.frames[i0].u[id], b = r.frames[i1].u[id];
   const alive = a[4] > 0;
-  return { x: lerp(a[0], b[0], k), z: lerp(a[1], b[1], k), yaw: angLerp(a[2], b[2], k), pitch: alive ? lerp(a[3], b[3], k) : a[3], hp: a[4], speed: a[5], flags: a[6], ammo: a[7], y: lerp(a[8] || 0, b[8] || 0, k), crouch: lerp(a[9] || 0, b[9] || 0, k), maxHp: a[10] || 100, alive, i0 };
+  return { x: lerp(a[0], b[0], k), z: lerp(a[1], b[1], k), yaw: angLerp(a[2], b[2], k), pitch: alive ? lerp(a[3], b[3], k) : a[3], hp: a[4], speed: a[5], flags: a[6], ammo: a[7], y: lerp(a[8] || 0, b[8] || 0, k), crouch: lerp(a[9] || 0, b[9] || 0, k), maxHp: a[10] || 100, sc: a[11] != null ? lerp(a[11], b[11] ?? a[11], k) : null, alive, i0 };
 }
 
 // ---------- 打击特效（CS 风格）----------
@@ -783,13 +783,18 @@ function drawFx(r, t) {
     if (e.k === 'octo' && age < 0.8) { const k = age / 0.8; for (let q = 0; q < 10; q++) { const s = sprite(ns++, fireTex); const a = q * 0.628; s.position.set(u.x + Math.cos(a) * (0.4 + k * 2.4), 0.5 + k * 0.6, u.z + Math.sin(a) * (0.4 + k * 2.4)); s.scale.setScalar(1.1 * (1 - k * 0.5)); s.material.opacity = 1 - k; s.material.color.setRGB(1, 0.35, 0.2); s.visible = true; } }
     if (e.k === 'flash' && age < 0.7 && e.ids) {   // 闪光连锁：中弹的人头上炸一团白光，白色电弧传到下一个
       const f = 1 - age / 0.7;
-      e.ids.forEach((id, n) => { const v = units[id].state; if (!v) return; const sc = r.hex?.scale?.[id] ?? 1; for (let q = 0; q < 3; q++) { const s = sprite(ns++, flashTex); s.position.set(v.x, 1.7 * sc + q * 0.1, v.z); s.scale.setScalar((1.8 - q * 0.4) * (0.6 + f * 0.6)); s.material.opacity = f * 0.75; s.material.color.setRGB(1.15, 1.15, 1.1); s.visible = true; }
+      e.ids.forEach((id, n) => { const v = units[id].state; if (!v) return; const sc = scNow(r, id); for (let q = 0; q < 3; q++) { const s = sprite(ns++, flashTex); s.position.set(v.x, 1.7 * sc + q * 0.1, v.z); s.scale.setScalar((1.8 - q * 0.4) * (0.6 + f * 0.6)); s.material.opacity = f * 0.75; s.material.color.setRGB(1.15, 1.15, 1.1); s.visible = true; }
         if (n > 0) { const w = units[e.ids[n - 1]].state; if (w) for (let q = 0; q < 6; q++) { const k0 = q / 6, k1 = (q + 1) / 6, j = (q % 2 ? 0.35 : -0.35) * f; streak(w.x + (v.x - w.x) * k0, 1.5 + j, w.z + (v.z - w.z) * k0, w.x + (v.x - w.x) * k1, 1.5 - j, w.z + (v.z - w.z) * k1, 1.6 * f, 1.6 * f, 1.8 * f); } } });
     }
     if (e.k === 'leap' && age < 0.6) { const k = age / 0.6; for (let q = 0; q < 14; q++) { const a = q * 0.449, s = sprite(ns++, flashTex); s.position.set(u.x + Math.cos(a) * (0.3 + k * 2.2), 0.12, u.z + Math.sin(a) * (0.3 + k * 2.2)); s.scale.setScalar(0.7 * (1 - k) + 0.2); s.material.opacity = (1 - k) * 0.9; s.material.color.setRGB(0.6, 1.1, 1.6); s.visible = true; } }
     if (e.k === 'jjk' && age < 1.0) {   // 咒灵操术：黑紫色的魂从死者身上飞进击杀者
       const v = units[e.from].state; if (v) { for (let q = 0; q < 10; q++) { const k = Math.min(1, Math.max(0, age * 1.4 - q * 0.05)), s = sprite(ns++, flashTex); s.position.set(v.x + (u.x - v.x) * k, 1.2 + Math.sin(k * Math.PI) * 1.6 + q * 0.04, v.z + (u.z - v.z) * k); s.scale.setScalar(0.9 - q * 0.05); s.material.opacity = (1 - age) * 0.95; s.material.color.setRGB(0.55, 0.1, 0.9); s.visible = true; } }
       if (age > 0.6) { const k = (age - 0.6) / 0.4; for (let q = 0; q < 8; q++) { const a = q * 0.785 + age * 6, s = sprite(ns++, flashTex); s.position.set(u.x + Math.cos(a) * 0.8, 0.4 + k * 1.6, u.z + Math.sin(a) * 0.8); s.scale.setScalar(0.6); s.material.opacity = 1 - k; s.material.color.setRGB(0.7, 0.2, 1.2); s.visible = true; } }
+    }
+    if ((e.k === 'grow' || e.k === 'giant') && age < 0.9) {   // 暴食成长 / 巨像觉醒：脚下一圈橙金光往外扩 + 光点往上冒（体型同时弹一下）
+      const k = age / 0.9, big = e.k === 'giant', sc = e.sc || 1, n = big ? 18 : 10;
+      for (let q = 0; q < n; q++) { const a = q * 6.283 / n + age * 2, R = (0.5 + k * (big ? 2.6 : 1.5)) * sc, s = sprite(ns++, flashTex); s.position.set(u.x + Math.cos(a) * R, 0.12, u.z + Math.sin(a) * R); s.scale.setScalar((big ? 0.8 : 0.5) * (1 - k * 0.5)); s.material.opacity = (1 - k) * 0.9; s.material.rotation = a; s.material.color.setRGB(1.5, big ? 1.1 : 0.75, 0.25); s.visible = true; }
+      for (let q = 0; q < (big ? 8 : 4); q++) { const s = sprite(ns++, flashTex), a = q * 1.7; s.position.set(u.x + Math.cos(a) * 0.4 * sc, (0.3 + k * 2.2 + q * 0.12) * sc, u.z + Math.sin(a) * 0.4 * sc); s.scale.setScalar(0.35); s.material.opacity = 1 - k; s.material.color.setRGB(1.4, 0.9, 0.3); s.visible = true; }
     }
     if (e.k === 'streak' && age < 0.6) { const k = age / 0.6, s = sprite(ns++, flashTex); s.position.set(u.x, 2.3, u.z); s.scale.setScalar(0.6 + k); s.material.opacity = 1 - k; s.material.color.setRGB(1, 0.4, 0.3); s.visible = true; }
   } }
@@ -807,10 +812,10 @@ function drawFx(r, t) {
     // 八门遁甲：爆种时全身红金色火焰，虚弱时一圈灰蓝
     for (const U of units) {
       const p = U.state; if (!p?.alive) continue;
-      if (p.flags & 8192) { const s = sprite(ns++, flashTex), sc = r.hex?.scale?.[U.id] ?? 1; s.position.set(U.root.position.x, 1.75 * sc, U.root.position.z); s.scale.setScalar(1.1 + 0.3 * Math.sin(t * 30)); s.material.opacity = 0.75; s.material.color.setRGB(1.5, 1.5, 1.4); s.visible = true; }   // 被闪了：头上一团白光闪
-      if (p.flags & 16384) { const sc = r.hex?.scale?.[U.id] ?? 1; for (let q = 0; q < 6; q++) { const a = q * 1.047 + t * 5, s = sprite(ns++, flashTex); s.position.set(U.root.position.x + Math.cos(a) * 0.6 * sc, (p.y || 0) + (0.5 + q * 0.22) * sc, U.root.position.z + Math.sin(a) * 0.6 * sc); s.scale.setScalar(0.5 * sc); s.material.opacity = 0.7; s.material.color.setRGB(0.5, 1.2, 1.6); s.visible = true; } }   // 腾空无敌：青色护盾
+      if (p.flags & 8192) { const s = sprite(ns++, flashTex), sc = scNow(r, U.id); s.position.set(U.root.position.x, 1.75 * sc, U.root.position.z); s.scale.setScalar(1.1 + 0.3 * Math.sin(t * 30)); s.material.opacity = 0.75; s.material.color.setRGB(1.5, 1.5, 1.4); s.visible = true; }   // 被闪了：头上一团白光闪
+      if (p.flags & 16384) { const sc = scNow(r, U.id); for (let q = 0; q < 6; q++) { const a = q * 1.047 + t * 5, s = sprite(ns++, flashTex); s.position.set(U.root.position.x + Math.cos(a) * 0.6 * sc, (p.y || 0) + (0.5 + q * 0.22) * sc, U.root.position.z + Math.sin(a) * 0.6 * sc); s.scale.setScalar(0.5 * sc); s.material.opacity = 0.7; s.material.color.setRGB(0.5, 1.2, 1.6); s.visible = true; } }   // 腾空无敌：青色护盾
       if (!(p.flags & 6144)) continue;
-      const sc = r.hex?.scale?.[U.id] ?? 1, x = U.root.position.x, z = U.root.position.z, burst = p.flags & 2048;
+      const sc = scNow(r, U.id), x = U.root.position.x, z = U.root.position.z, burst = p.flags & 2048;
       for (let q = 0; q < (burst ? 8 : 4); q++) { const k = (t * (burst ? 2.2 : 0.8) + q / 8) % 1, a = q * 0.785 + t * 2, s = sprite(ns++, burst ? fireTex : flashTex); s.position.set(x + Math.cos(a) * 0.45 * sc, (0.2 + k * 1.9) * sc, z + Math.sin(a) * 0.45 * sc); s.scale.setScalar((burst ? 0.75 : 0.45) * (1 - k * 0.6) * sc); s.material.opacity = (1 - k) * (burst ? 0.9 : 0.45); if (burst) s.material.color.setRGB(1, 0.45, 0.25); else s.material.color.setRGB(0.45, 0.55, 0.8); s.visible = true; }
     }
   }
@@ -1080,7 +1085,7 @@ function dropGun(r, U, p, tin, i0) {
   }
   if (U._dropKey !== `${r.round}:${i0}`) {   // 每次死亡算一次落点：往身体右前方甩，落点被墙挡就落在脚边
     U._dropKey = `${r.round}:${i0}`;
-    const sc = r.hex?.scale?.[U.id] || 1, h = (U.id * 13 + i0 * 7) % 10 / 10, yaw = p.yaw + (h - 0.5) * 1.6 + 0.6;
+    const sc = scNow(r, U.id), h = (U.id * 13 + i0 * 7) % 10 / 10, yaw = p.yaw + (h - 0.5) * 1.6 + 0.6;
     const o = new THREE.Vector3(p.x, 0.4, p.z), dir = new THREE.Vector3(Math.cos(yaw), 0, Math.sin(yaw));
     const L = Math.min(0.9 * sc, clearBetween(o, o.clone().addScaledVector(dir, 0.9 * sc)) - 0.25);
     U._drop = { x0: p.x + Math.cos(p.yaw) * 0.25 * sc, z0: p.z + Math.sin(p.yaw) * 0.25 * sc, x1: p.x + dir.x * Math.max(0.2, L), z1: p.z + dir.z * Math.max(0.2, L), y0: 1.15 * sc, ry: Math.PI / 2 - p.yaw + (h - 0.5) * 2.4, roll: h > 0.5 ? 1 : -1, sc };
@@ -1145,7 +1150,7 @@ function poseUnits(r, t) {
       // 往空地那边倒：从默认方向起依次试 后 / 右 / 左，找身后 1.8 米内没墙没箱子的方向（不然半个身子插进墙里）
       if (U._lieR !== r || U._lieI !== i0) {
         U._lieR = r; U._lieI = i0;
-        const sc = r.hex?.scale?.[U.id] || 1, d0 = (U.id * 7 + i0) % 4, o = new THREE.Vector3(p.x, 0.45, p.z), q = new THREE.Quaternion().setFromAxisAngle(_up, Math.PI / 2 - p.yaw);
+        const sc = scNow(r, U.id), d0 = (U.id * 7 + i0) % 4, o = new THREE.Vector3(p.x, 0.45, p.z), q = new THREE.Quaternion().setFromAxisAngle(_up, Math.PI / 2 - p.yaw);
         const L4 = [[0, 0, -1], [0, 0, -1], [-1, 0, 0], [1, 0, 0]];   // 局部：后、后、右（rotation.z>0）、左
         let best = d0, bestFree = -1;
         for (const k of [d0, 0, 2, 3]) { const v = new THREE.Vector3(...L4[k]).applyQuaternion(q); const free = clearBetween(o, o.clone().addScaledVector(v, 1.9 * sc)); if (free > bestFree + 0.05) { best = k; bestFree = free; } if (free >= 1.85 * sc) { best = k; break; } }
@@ -1176,7 +1181,7 @@ function poseUnits(r, t) {
       if (!U._lowB) { U._lowB = []; U.model.traverse(o => { if (o.isBone && /(Hips|Head|HeadTop_End|Hand|Foot|Spine2|Leg)$/i.test(o.name)) U._lowB.push(o); }); }
       U.root.updateMatrixWorld(true);
       let mn = 1e9; for (const b of U._lowB) mn = Math.min(mn, b.getWorldPosition(_v).y);
-      const sc = r.hex?.scale?.[U.id] || 1, gap = mn - (p.alive ? p.y || 0 : 0) - (LOCK_UP ? 0.1 : 0.06) * sc;
+      const sc = scNow(r, U.id), gap = mn - (p.alive ? p.y || 0 : 0) - (LOCK_UP ? 0.1 : 0.06) * sc;
       if (gap > 0 || LOCK_UP) U.body.position.y = -gap * lieW;   // 僵直倒下时后背会插进地里：也要往上抬
     }
     if (L.lu && L.thigh && (cr > 0.005 || air > 0)) {
@@ -1257,9 +1262,9 @@ function shoulderWant(r, id, t, q) {
   const yaw = Math.atan2(sy, cy), pitch = Math.max(-0.5, Math.min(0.4, sp / n));
   const fx = Math.cos(yaw), fz = Math.sin(yaw), rx = -fz, rz = fx;
   // 海克斯体型（泰坦 ×1.35、缩小 ×0.65）：镜头跟着体型放大缩小，不然泰坦的身子会挡满屏幕
-  const sc = r.hex?.scale?.[id] || 1, k = Math.max(1, sc);
+  const sc = scNow(r, id), k = Math.max(1, sc);
   const eye = new THREE.Vector3(p.x, RULES.eye * sc + 0.12, p.z);
-  const back = (p.alive ? lerp(3.3, 6.5, q) : 4.2) * k * k, side = (p.alive ? lerp(0.8, 0.2, q) : 0.3) * k * k, up = (p.alive ? lerp(0.55, 3.4, q) : 1.6) * k;
+  const kk = Math.pow(k, 1.3), back = (p.alive ? lerp(3.3, 6.5, q) : 4.2) * kk, side = (p.alive ? lerp(0.8, 0.2, q) : 0.3) * kk, up = (p.alive ? lerp(0.55, 3.4, q) : 1.6) * k;
   const want = new THREE.Vector3(p.x - fx * back + rx * side, eye.y + up, p.z - fz * back + rz * side);
   return { p, yaw, pitch, fx, fz, rx, rz, eye, want };
 }
@@ -1287,7 +1292,7 @@ function shoulderCam(r, id, t, out, q = 0) {
   const look = new THREE.Vector3(p.x + fx * 12 * Math.cos(pitch) + rx * 0.4, eye.y + Math.sin(pitch) * 12 * (1 - q) - 0.3 - q * 2.2, p.z + fz * 12 * Math.cos(pitch) + rz * 0.4);
   // 被墙逼近（退不开）或人正对着墙站：镜头往上抬、往下看，变成斜上方俯拍，不贴背、不拍满屏的墙
   if (CAM_LIFT) {
-    const sc = Math.max(1, r.hex?.scale?.[id] || 1);
+    const sc = Math.max(1, scNow(r, id));
     const fwd = clearBetween(eye, new THREE.Vector3(eye.x + fx * 6, eye.y, eye.z + fz * 6));
     const wall = Math.max(0, Math.min(1, (3 - fwd) / 2.2)), tight = Math.max(0, Math.min(1, (0.8 - frac) / 0.5));
     const lift = Math.max(wall * 0.8, tight) * 1.9 * sc;
@@ -1307,6 +1312,19 @@ function shoulderCam(r, id, t, out, q = 0) {
       want.y += 0.25 * sc;
     }
   }
+  // 抬高以后（巨人头顶已高过矮墙）再试着往后退：在新高度上身后常常是空的
+  { const hz = Math.hypot(want.x - p.x, want.z - p.z), wantHz = Math.hypot(S.want.x - p.x, S.want.z - p.z);
+    if (want.y > eye.y + 0.5 && hz < wantHz * 0.8) {
+      const dx = -fx, dz = -fz, room = clearBetween(want, new THREE.Vector3(want.x + dx * (wantHz - hz), want.y, want.z + dz * (wantHz - hz))) - 0.4;
+      const lim = Math.max(0, Math.min(wantHz - hz, room)), sc = scNow(r, id), chest = new THREE.Vector3(p.x, (p.y || 0) + 1.1 * sc, p.z), c = new THREE.Vector3();
+      let go = 0;
+      for (let g = 0.5; g <= lim + 1e-6; g += 0.5) { c.set(want.x + dx * g, want.y, want.z + dz * g); if (clearBetween(c, chest) < c.distanceTo(chest) - 0.2) break; go = g; }   // 退到看不见人为止
+      want.x += dx * go; want.z += dz * go;
+    } }
+  // 镜头被墙逼到人头顶正上方（巨人在窄巷里常见）：往下看人，不然人掉出画面底边
+  { const sc = scNow(r, id), hz = Math.hypot(want.x - p.x, want.z - p.z), vt = want.y - (p.y || 0) - 1.1 * sc;
+    if (sc > 1.15 && p.alive) look.lerp(new THREE.Vector3(p.x + fx * 4 * sc, (p.y || 0) + 0.6 * sc, p.z + fz * 4 * sc), Math.min(0.45, (sc - 1) * 0.35));   // 巨人：镜头稍微往下压，身体留在画面下三分之一而不是只露个头
+    if (vt > hz * 0.7) look.lerp(new THREE.Vector3(p.x + fx * 1.2 * sc, (p.y || 0) + 0.7 * sc, p.z + fz * 1.2 * sc), Math.min(0.92, (vt / Math.max(0.3, hz) - 0.7) / 1.2)); }
   clampCam(want);
   out.pos.copy(want); out.look.copy(look);
   return out;
@@ -1350,7 +1368,7 @@ function killCam(r, win, t, out) {
   const u = (t - win.t0) / Math.max(0.01, win.t1 - win.t0);
   const a = unitAt(r, k.by, Math.min(t, k.t)), b = unitAt(r, k.id, Math.min(t, k.t));
   const dx = b.x - a.x, dz = b.z - a.z, d = Math.max(0.5, Math.hypot(dx, dz)), fx = dx / d, fz = dz / d, rx = -fz, rz = fx;
-  const sA = Math.max(1, r.hex?.scale?.[k.by] || 1), sB = Math.max(1, r.hex?.scale?.[k.id] || 1), sAB = Math.max(sA, sB);
+  const sA = Math.max(1, scNow(r, k.by)), sB = Math.max(1, scNow(r, k.id)), sAB = Math.max(sA, sB);
   out.fov = 42;
   // 两人同框的侧面近景（刀杀、贴脸对枪）
   const twoShot = (R, h, fov) => {
@@ -1451,7 +1469,7 @@ function killCam(r, win, t, out) {
 function orbitCam(r, segT, out) {
   const k = [...r.events].reverse().find(e => e.e === 'kill');
   if (!k) return null;
-  const sv = Math.max(1, r.hex?.scale?.[k.id] || 1), v = unitAt(r, k.id, k.t), c = new THREE.Vector3(v.x, 0.9 * sv, v.z);
+  const sv = Math.max(1, scNow(r, k.id)), v = unitAt(r, k.id, k.t), c = new THREE.Vector3(v.x, 0.9 * sv, v.z);
   let R = 4.6 * sv;
   // 起始角：挑一个整段转下来都不被墙挡的方向
   r.orbitA ??= (() => {
@@ -1929,17 +1947,19 @@ function hexRow(r, t, seg, id, x, y, S, p) {
   const fresh = r.hex.picks?.[id], gain = r.hex.gained?.[id] || [];
   const hidden = seg.kind === 'intro' && seg.segT < seg.dur - INTRO;   // 选卡面板还在放：新卡先不亮出来
   let cx = x;
-  for (const a of own) {
+  for (const a of new Set(own)) {
     if (hidden && (a === fresh || gain.includes(a))) continue;
     const A = AUGS[a]; if (!A) continue;
     ctx.globalAlpha = p.alive ? 1 : 0.4;
     rrect(cx, y - 7 * S, 15 * S, 14 * S, 3 * S, TIER_BG[A.tier][0]);
     ctx.strokeStyle = TIER_COL[A.tier]; ctx.lineWidth = 1 * S; ctx.beginPath(); ctx.roundRect(cx, y - 7 * S, 15 * S, 14 * S, 3 * S); ctx.stroke();
     text(A.icon, cx + 7.5 * S, y + 0.5 * S, 9 * S, '#fff', 'center', 400);
+    const L = lvOfAug(own, a); if (L > 1) text(ROMAN[L], cx + 15 * S, y + 6 * S, 7 * S, '#7dffb0', 'right', 900);   // 升级过的卡：右下角罗马数字
     cx += 17 * S; if (cx > x + 170 * S) break;
   }
   const n = streakOf(r, t, id);
   if (n > 0) text(`⚔️${n}`, x + 180 * S, y, 10 * S, '#ff8a70', 'right', 800);
+  else if (p.alive && p.sc && p.sc > (r.hex?.scale?.[id] ?? 1) * 1.02 || own.includes('grow') || own.includes('giant')) { const sc = p.sc || r.hex?.scale?.[id] || 1; if (sc > 1.04) text(`📏×${sc.toFixed(2)}`, x + 186 * S, y, 9.5 * S, '#ffb86b', 'right', 800); }   // 第四版：越打越大，显示当前体型
   ctx.globalAlpha = 1;
 }
 // 选卡面板：每人 3 张卡翻出来 → 依次选中一张（其他变暗）→ 「我全都要 / 抄袭大师」再拿的卡
@@ -2012,7 +2032,7 @@ const _pv = new THREE.Vector3();
 function procsOf(r) {
   if (r._procs) return r._procs;
   const out = [], last = {}, augs = id => r.hex?.aug?.[id] || [], V3 = !!match.rules?.hex3;
-  const LOW = { lc: 1, ft: 1, sonar: 1, recycle: 1, rabbit: 1, march: 1, link: 1, streak: 1, nadegen: 1, mg: 2, hh: 2 }, HI = { jjk: 4, revive: 4, phoenix: 4, boom: 4, revive_wait: 3, phoenix_wait: 3, octo: 3, leap: 3, flash: 3, bd: 3 };
+  const LOW = { lc: 1, ft: 1, sonar: 1, recycle: 1, rabbit: 1, march: 1, link: 1, streak: 1, nadegen: 1, mg: 2, hh: 2 }, HI = { giant: 4, grow: 3, jjk: 4, revive: 4, phoenix: 4, boom: 4, revive_wait: 3, phoenix_wait: 3, octo: 3, leap: 3, flash: 3, bd: 3 };
   const add = (t, id, key, txt, col) => { const k = id + key; if (last[k] != null && t - last[k] < (LOW[key] === 1 ? 3 : 1.2)) return; last[k] = t; out.push({ t, id, txt, col, pr: HI[key] ?? LOW[key] ?? 2, key }); };
   for (const e of r.events) {
     if (e.e === 'shot' && e.magic) add(e.t, e.by, 'mg', '🪄 魔法子弹：拐弯了！', '#d59bff');
@@ -2029,7 +2049,8 @@ function procsOf(r) {
       const T = { revive_wait: ['👼 复活甲：3 秒后起身', '#ffe08a'], revive: ['👼 复活！', '#ffe08a'], boom: ['💥 同归于尽！', '#ff7a4a'], link: [`🔗 生命链接 +${V3 ? 8 : 30}`, '#9be0ff'], streak: [`⚔️ 连斩 ${e.n} 层`, '#ff8a70'],
         phoenix_wait: ['🔥 凤凰核心：2 秒后重生', '#ffb04a'], phoenix: ['🔥 浴火重生！满血', '#ffb04a'], octo: ['🈴 八门遁甲·开！', '#ff5a4a'], octo_end: [`🈴 爆种结束，虚弱 ${V3 ? 3 : 5} 秒`, '#9fb4d8'],
         flash: [`💫 闪光连锁 ×${e.ids?.length || 1}`, '#ffffff'], leap: ['🦘 腾空！空中无敌', '#8fe0ff'], jjk: [`👹 咒灵操术：吸走「${AUGS[e.a]?.name || ''}」`, '#c07aff'], march: [`🥾 强行军 +${(e.n || 0) * 5}%`, '#c8e6a0'],
-        well: ['🌀 重力井：吸过来！', '#c08aff'], sonar: [`📡 声呐：${Math.round(e.d)} 米外有人`, '#6ff0ff'], rabbit: [`🐇 狡兔 ${e.n} 层，移速 +${e.n * 6}%`, '#b8ffd8'], recycle: ['♻️ 战地回收 +35', '#7dff8a'], nadegen: ['📦 补给到了：+1 颗雷', '#ffd27a'] }[e.k];
+        well: ['🌀 重力井：吸过来！', '#c08aff'], sonar: [`📡 声呐：${Math.round(e.d)} 米外有人`, '#6ff0ff'], rabbit: [`🐇 狡兔 ${e.n} 层，移速 +${e.n * 6}%`, '#b8ffd8'], recycle: ['♻️ 战地回收 +35', '#7dff8a'], nadegen: ['📦 补给到了：+1 颗雷', '#ffd27a'],
+        grow: [`🍖 暴食成长 ${e.n} 层 · 体型 ×${(e.sc || 1).toFixed(2)} · ${e.hp} 血`, '#ffb86b'], giant: [`🗻 巨像觉醒 ${e.n} 层 · 体型 ×${(e.sc || 1).toFixed(2)}`, '#ffd36b'] }[e.k];
       if (T) add(e.t, e.id, e.k, T[0], T[1]);
     }
   }
@@ -2045,7 +2066,7 @@ function hexProcs(r, t, S) {
   const placed = [];   // 已摆好的牌：两人站得近时后摆的往上让，不压在一起
   for (const p of shown) {
     const age = t - p.t, k = 0;
-    const u = units[p.id].state, sc = r.hex?.scale?.[p.id] ?? 1; if (!u) continue;
+    const u = units[p.id].state, sc = scNow(r, p.id); if (!u) continue;
     _pv.set(u.x, 2.35 * sc + 0.25 + age * 0.35, u.z).project(camera);
     if (_pv.z > 1 || Math.abs(_pv.x) > 1.05 || Math.abs(_pv.y) > 1.05) continue;
     const X = (_pv.x + 1) / 2 * W, a = Math.min(1, age / 0.12, (1.6 - age) / 0.4), pop = age < 0.15 ? 1.2 - age * 1.3 : 1;
@@ -2077,7 +2098,7 @@ function hexFloat(r, t, S) {
   const W = hud.width, H = hud.height, j1 = Math.floor(t / tick);
   for (let j = Math.max(0, j1 - 20); j <= j1; j++) for (const e of r.evAt?.[j] || []) {
     const age = t - e.t; if (e.e !== 'damage' || age < 0 || age > 0.9 || e.dmg < 1) continue;
-    const u = units[e.to].state, sc = r.hex?.scale?.[e.to] ?? 1; if (!u) continue;
+    const u = units[e.to].state, sc = scNow(r, e.to); if (!u) continue;
     const ox = (hrand(Math.round(e.t * 20), e.to, e.by) - 0.5) * 0.8;
     _pv.set(u.x + ox * Math.sin(camera.rotation.y), 1.9 * sc + age * 0.9, u.z + ox * Math.cos(camera.rotation.y)).project(camera);
     if (_pv.z > 1 || Math.abs(_pv.x) > 1.1 || Math.abs(_pv.y) > 1.1) continue;
@@ -2192,17 +2213,17 @@ function showPick() {
   let box = document.getElementById('hexpick');
   if (!box) { box = document.createElement('div'); box.id = 'hexpick'; document.body.appendChild(box); }
   const w = pickWait, top = Math.max(...w.offer.map(k => AUGS[k].tier));
-  const owned = (w.owned || []).filter(k => AUGS[k]).map(k => `<span style="color:${TIER_STYLE[AUGS[k].tier][0]}">${AUGS[k].icon} ${AUGS[k].name}</span>`).join('') || '<span>还没有</span>';
+  const owned = [...new Set(w.owned || [])].filter(k => AUGS[k]).map(k => { const L = lvOfAug(w.owned, k); return `<span style="color:${TIER_STYLE[AUGS[k].tier][0]}">${AUGS[k].icon} ${AUGS[k].name}${L > 1 ? ' ' + ROMAN[L] : ''}</span>`; }).join('') || '<span>还没有</span>';
   const left = reLeft();
   if (!w.first && w.deadline == null) w.deadline = performance.now() + PICK_SECS * 1000;
   box.innerHTML = `<div class="top"><div><div class="brand">HEX / MAYHEM</div><div class="ttl">海克斯军械库</div>
       <div class="sub">第 ${w.round} 回合 · 选一张，效果整场叠加 · 按 1 / 2 / 3 或点卡面${HEX_LV >= 3 ? ' · R 刷新' : ''}</div></div>
       <div class="clock"><div style="color:${TIER_STYLE[top][0]};font-weight:800;letter-spacing:2px">本轮 · ${TIER_CN[top]}</div>${w.first ? '<b>开局</b>' : `<div>剩余 <b id="hxclock" style="display:inline">${PICK_SECS}</b> 秒</div>`}</div></div>
-    <div class="cards">${w.offer.map((k, i) => { const a = AUGS[k], [c, bg] = TIER_STYLE[a.tier]; return `<div class="card t${a.tier}" data-k="${k}" style="background:${bg};border:2px solid ${c};box-shadow:0 0 30px ${c}44;animation-delay:${i * 0.09}s">
+    <div class="cards">${w.offer.map((k, i) => { const a = AUGS[k], [c, bg] = TIER_STYLE[a.tier], L = lvOfAug(w.owned || [], k) + 1, up = HEX_LV >= 4 && L > 1; return `<div class="card t${a.tier}" data-k="${k}" style="background:${bg};border:2px solid ${c};box-shadow:0 0 30px ${c}44;animation-delay:${i * 0.09}s">
       <div class="hd" style="color:${c}"><span>${TIER_CN[a.tier]} / ${CAT[k] || '特殊'}</span><span style="opacity:.75">[${i + 1}]</span></div>
       <div class="hexi" style="background:radial-gradient(circle at 50% 40%,${c}66,${c}18 70%)">${a.icon}</div>
-      <div class="nm" style="color:${c}">${a.name}</div><div class="tg">${a.tag}</div>
-      <div class="ds">${descOf(k, FIVE, HEX_LV)}</div><div class="ft">点 击 装 备</div></div>`; }).join('')}</div>
+      <div class="nm" style="color:${c}">${a.name}${HEX_LV >= 4 && (up || AUGS[k] && L === 1 && descOf(k, FIVE, HEX_LV, 2) !== descOf(k, FIVE, HEX_LV, 1)) ? ' ' + ROMAN[L] : ''}</div><div class="tg">${up ? `<b style="color:#7dffb0">⬆ 升级 ${ROMAN[L - 1]} → ${ROMAN[L]}</b>` : a.tag}</div>
+      <div class="ds">${descOf(k, FIVE, HEX_LV, L)}</div><div class="ft">点 击 装 备</div></div>`; }).join('')}</div>
     <div class="bot">${HEX_LV >= 3 ? `<div class="re${left > 0 ? '' : ' off'}" id="hxre">🔄 刷新 · 剩 ${left} 次</div>` : ''}<div class="owned">已有：${owned}</div></div>`;
   box.style.display = 'flex';
   box.querySelectorAll('[data-k]').forEach(el => el.onclick = () => choosePick(el.dataset.k));
@@ -2253,7 +2274,7 @@ if (PLAY) {
   // 菜单文字按人数 / 模式写
   { const n = NT, h = document.querySelector('#menu h2'), d = document.getElementById('intro');
     if (h) h.textContent = `AI ${n}v${n}${HEX_ON ? ' · 海克斯大乱斗' : ''} · 你也上场`;
-    if (d) d.innerHTML = `和 ${n - 1} 个 AI 队友一起打对面 ${n} 个 AI。先赢 <b>${sim.R.winRounds}</b> 回合的队赢。` + (HEX_ON ? `<br>第 ${PICK_ROUNDS.join(' / ')} 回合开局每人选一张海克斯，效果整场叠加；每回合有经济，开局自动买枪。` : ''); }
+    if (d) d.innerHTML = `和 ${n - 1} 个 AI 队友一起打对面 ${n} 个 AI。先赢 <b>${sim.R.winRounds}</b> 回合的队赢。` + (HEX_ON ? `<br>第 ${pickRounds(HEX_LV).join(' / ')} 回合开局每人选一张海克斯，效果整场叠加；每回合有经济，开局自动买枪。` : ''); }
   // 鼠标锁定失败（嵌在网页里、浏览器不让锁）时退回「自由鼠标」：鼠标在画面上移动就转视角
   const setActive = (on) => { human.locked = on; menu.classList.toggle('show', !on && !sim.over); human.paused = !on; };
   const start = async () => {
@@ -2327,11 +2348,12 @@ function humanAction() {
 function humanCam(out) {
   const u = sim.units[0];
   const fx = Math.cos(human.yaw), fz = Math.sin(human.yaw), rx = -fz, rz = fx;
-  const P0 = units[0].root.position, ex = P0.x, ey = RULES.eye + 0.1, ez = P0.z;   // 用插值后的身体位置（和画出来的人同一个点），不用 20Hz 跳变的引擎坐标：否则人在镜头里一抖一抖
+  const sc = units[0].root.scale.x || 1, k = Math.pow(Math.max(1, sc), 1.3);   // 海克斯体型：长大了镜头跟着抬高、拉远（和引擎里枪口高度一致）
+  const P0 = units[0].root.position, ex = P0.x, ey = RULES.eye * sc + 0.1, ez = P0.z;   // 用插值后的身体位置（和画出来的人同一个点），不用 20Hz 跳变的引擎坐标：否则人在镜头里一抖一抖
   if (human.scope && u.alive) {
-    out.pos.set(ex + fx * 0.3, RULES.eye, ez + fz * 0.3);
+    out.pos.set(ex + fx * 0.3 * sc, RULES.eye * sc, ez + fz * 0.3 * sc);
   } else {
-    const want = new THREE.Vector3(ex - fx * 2.4 * Math.cos(human.pitch) + rx * 0.75, ey + 0.32 - Math.sin(human.pitch) * 1.6, ez - fz * 2.4 * Math.cos(human.pitch) + rz * 0.75);
+    const want = new THREE.Vector3(ex - fx * 2.4 * k * Math.cos(human.pitch) + rx * 0.75 * k, ey + 0.32 * k - Math.sin(human.pitch) * 1.6 * k, ez - fz * 2.4 * k * Math.cos(human.pitch) + rz * 0.75 * k);
     const dx = want.x - ex, dy = want.y - ey, dz = want.z - ez, L = Math.hypot(dx, dy, dz);
     const hit = MAP.rayWorld(ex, ey, ez, dx / L, dy / L, dz / L, L + 0.25);
     if (hit) want.set(ex + dx / L * (hit.t - 0.25), ey + dy / L * (hit.t - 0.25), ez + dz / L * (hit.t - 0.25));
@@ -2358,6 +2380,9 @@ function drawCrosshair(S) {
     ctx.beginPath(); for (const [dx, dy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) { ctx.moveTo(cx + dx * r0, cy + dy * r0); ctx.lineTo(cx + dx * r1, cy + dy * r1); } ctx.stroke();
     text(`-${last.dmg}`, cx + 22 * S, cy - 20 * S - k * 10 * S, (14 + big * 8) * S, last.part === 'head' ? '#ff6a5a' : '#fff', 'left', 900);
   }
+  // 暴食成长：层数涨了，准星左下角冒一个「🍖 +1 · 37 层」（真人能直接感觉到越打越大）
+  { const gs = sim.growS?.[0] || 0, D = drawCrosshair; if (gs !== D.gs) { if (D.gs != null && gs > D.gs) D.gUp = { t: sim.time, n: gs - D.gs, tot: gs }; D.gs = gs; }
+    const gu = D.gUp, ga = gu ? sim.time - gu.t : 9; if (ga < 0.9) text(`🍖 +${gu.n} · ${gu.tot} 层`, cx - 26 * S, cy + 34 * S - ga * 16 * S, (gu.n > 1 ? 21 : 15) * S, `rgba(255,184,107,${Math.min(1, (0.9 - ga) / 0.35)})`, 'right', 800); }
   // 击杀横幅：准星下方「击杀 名字」，连杀显示双杀 / 三杀……
   const myK = r.events.filter(e => e.e === 'kill' && e.by === 0 && Math.floor(e.id / NT) !== 0), lk = myK.at(-1);
   if (lk && sim.time - lk.t < 1.6) {
@@ -2379,12 +2404,12 @@ function drawCrosshair(S) {
   text(`手雷 ×${u.nades}  [G]`, W / 2, H - 22 * S, 11 * S, u.nades > 0 ? '#c8d2e0' : '#5a6474', 'center');
   // 我的海克斯（右下角，按拿到的顺序）
   if (HEX_ON && !pickWait?.first) {
-    const mine = (sim.aug?.[0] || []).filter(k => AUGS[k]);
+    const all0 = sim.aug?.[0] || [], mine = [...new Set(all0)].filter(k => AUGS[k]);
     if (mine.length) {
       const x1 = W - 14 * S, rh = 24 * S, y1 = H - 16 * S - mine.length * rh;
       rrect(x1 - 200 * S, y1 - 26 * S, 200 * S, mine.length * rh + 32 * S, 8 * S, 'rgba(8,12,20,.66)');
       text('我的海克斯', x1 - 188 * S, y1 - 12 * S, 11 * S, '#8a96a8', 'left', 600);
-      mine.forEach((k, i) => { const a = AUGS[k]; text(`${a.icon} ${a.name}`, x1 - 188 * S, y1 + (i + 0.5) * rh, 14 * S, TIER_STYLE[a.tier][0], 'left', 700); });
+      mine.forEach((k, i) => { const a = AUGS[k], L = lvOfAug(all0, k), st = k === 'grow' ? sim.growS?.[0] : k === 'giant' ? sim.giantS?.[0] : 0; text(`${a.icon} ${a.name}${L > 1 ? ' ' + ROMAN[L] : ''}${st ? ` · ${st} 层` : ''}`, x1 - 188 * S, y1 + (i + 0.5) * rh, 14 * S, TIER_STYLE[a.tier][0], 'left', 700); });
     }
   }
   if (human.noNadeT && performance.now() - human.noNadeT < 900) text('没有手雷了（开局有钱会自动买）', W / 2, H - 80 * S, 14 * S, '#ffc04d', 'center', 700);
@@ -2449,14 +2474,27 @@ if (!PLAY) {
 const GROW = { delay: 0.8, dur: 1.4, show: 3.0 };
 function sizeChanges(r) {
   if (r._sz !== undefined) return r._sz;
-  const i = match.rounds.indexOf(r), prev = i > 0 ? match.rounds[i - 1].hex?.scale : null;
+  const i = match.rounds.indexOf(r), pr = i > 0 ? match.rounds[i - 1] : null, lf = pr?.frames?.at(-1)?.u;
+  const prev = pr ? (pr.hex?.scale || []).map((s0, id) => lf?.[id]?.[11] ?? s0) : null;   // 第四版：上回合结束时的体型（回合中途会长）
   r._sz = (r.hex?.scale || []).map((s, id) => ({ id, from: prev?.[id] ?? 1, to: s })).filter(c => Math.abs(c.to - c.from) > 0.01);
   r._sz.sort((a, b) => Math.abs(Math.log(b.to / b.from)) - Math.abs(Math.log(a.to / a.from)));
   return r._sz;
 }
+// 当前画面上的体型（第四版回合中途会长；镜头、特效高度都跟它走）
+function scNow(r, id) { const U = units[id]; return U?.root ? U.root.scale.x || 1 : r.hex?.scale?.[id] ?? 1; }
 function sizeNow(r, id, t) {
+  const to0 = r.hex?.scale?.[id] ?? 1;
+  if (!HEX_ON) return to0;
+  // 第四版：回合中途体型会长（暴食成长 / 巨像觉醒），按帧里记的体型走，层数涨的那一下弹一下
+  const live = r.frames?.length && r.frames[0].u[id]?.[11] != null ? unitAt(r, id, t).sc : null;
+  const ratio = live ? live / to0 : 1;
+  let pop = 1;
+  if (live) { const g = growEvs(r, id); for (let q = g.length - 1; q >= 0; q--) { const a = t - g[q].t; if (a < 0) continue; if (a < 0.7) pop = 1 + (g[q].k === 'giant' ? 0.12 : 0.05) * Math.sin(a / 0.7 * Math.PI) * (1 - a / 0.7); break; } }
+  return sizeNow0(r, id, t) * ratio * pop;
+}
+function growEvs(r, id) { if (r._gevN !== r.events.length) { r._gev = {}; r._gevN = r.events.length; } return r._gev[id] ??= r.events.filter(e => e.e === 'hex' && (e.k === 'grow' || e.k === 'giant') && e.id === id); }   // 真人对局里事件一直在加，事件数变了就重算
+function sizeNow0(r, id, t) {
   const to = r.hex?.scale?.[id] ?? 1;
-  if (!HEX_ON) return to;
   const c = sizeChanges(r).find(c => c.id === id); if (!c) return to;
   const k = (t - GROW.delay) / GROW.dur; if (k <= 0) return c.from; if (k >= 1) return to;
   return c.from + (to - c.from) * (1 - Math.pow(2, -6 * k) * Math.cos(k * Math.PI * 3));   // 0.3 秒涨上去、冲过头一点、弹回定住
@@ -2525,7 +2563,7 @@ function growCam(r, c, t, out) {
       const lk = new THREE.Vector3(p.x, 1.05 * M, p.z), seg = lk.clone().sub(pos), sl = seg.length(); seg.divideScalar(sl);
       for (let o = 0; o < units.length; o++) {
         if (o === c.id) continue; const q = unitAt(r, o, GROW.delay); if (!q || q.alive === false) continue;
-        const os = r.hex?.scale?.[o] ?? 1, v = new THREE.Vector3(q.x - pos.x, 1.0 * os - pos.y, q.z - pos.z), along = v.dot(seg);
+        const os = scNow(r, o), v = new THREE.Vector3(q.x - pos.x, 1.0 * os - pos.y, q.z - pos.z), along = v.dot(seg);
         if (along < -0.6 * os || along > sl - 0.5) continue;
         const off = Math.hypot(v.x - seg.x * along, v.z - seg.z * along);
         if (off < 0.75 * os) sc -= 0.6;
@@ -2556,8 +2594,8 @@ function renderAt(r, t, seg, camFn) {
   if (window.__camOverride) { const o = window.__camOverride; camera.position.set(...o.pos); camera.lookAt(...o.look); } else { camera.position.copy(c.pos); camera.lookAt(c.look); }
   // 镜头被墙逼得贴到人背上时（泰坦体型尤其明显），把离镜头太近的人淡成半透明，别挡满屏幕
   for (const U of units) {
-    const sc = r.hex?.scale?.[U.id] ?? 1, d = Math.hypot(camera.position.x - U.root.position.x, CAM_LIFT ? Math.max(0, camera.position.y - 1.75 * sc) : 0, camera.position.z - U.root.position.z);   // 镜头抬高了就不用淡
-    const camOp = window.__camOverride ? 1 : PLAY && U.id === 0 ? (d < 0.75 * sc ? 0.35 : 1) : Math.max(0.2, Math.min(1, (d - 0.9 * sc) / (1.4 * sc)));   // 真人自己：第三人称镜头常年 2 米多，旧公式会让身体在半透明和不透明之间来回闪（虚影）
+    const sc = scNow(r, U.id), d = Math.hypot(camera.position.x - U.root.position.x, CAM_LIFT ? Math.max(0, camera.position.y - 1.75 * sc) : 0, camera.position.z - U.root.position.z);   // 镜头抬高了就不用淡
+    const camOp = window.__camOverride ? 1 : PLAY && U.id === 0 ? (d < 0.75 * sc ? 0.35 : 1) : Math.max(0.5, Math.min(1, (d - 0.9 * sc) / (1.4 * sc)));   // 真人自己：第三人称镜头常年 2 米多，旧公式会让身体在半透明和不透明之间来回闪（虚影）
     const inv = HEX_ON && U.state?.alive && (U.state.flags & 1024) ? 0.18 + 0.06 * Math.sin(t * 9) : 1;   // 海克斯·隐身：半透明，带一点闪
     const op = camOp * inv;
     if (U._op === op) continue;
@@ -2653,7 +2691,7 @@ function dmgNums(r, t) {
   for (const g of groups.values()) {
     if (t - g.last > 0.9) continue;
     g.t = Math.max(g.t, g.last - 0.12);
-    const k = Math.min(1, (t - g.last) / 0.9), sc = r.hex?.scale?.[g.to] ?? 1, p = unitAt(r, g.to, g.t);
+    const k = Math.min(1, (t - g.last) / 0.9), sc = scNow(r, g.to), p = unitAt(r, g.to, g.t);
     const h = (Math.sin(g.t * 37.1 + g.to) * 0.5) * 0.5;
     _dv.set(p.x + h * Math.sin(p.yaw), 1.85 * sc + k * 0.75, p.z - h * Math.cos(p.yaw));
     const dist = camera.position.distanceTo(_dv); if (dist > 40) continue;
