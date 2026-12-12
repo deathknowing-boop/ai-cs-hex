@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 对战 · CS 模式</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #07090f; overflow: hidden; }
+  #wrap { position: relative; width: 100vw; height: 100vh; }
+  #gl, #hud { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { pointer-events: none; }
+  #bar { position: absolute; left: 16px; right: 16px; bottom: 8px; display: flex; gap: 10px; align-items: center; color: #cfe; font: 13px/1.4 -apple-system, "PingFang SC", sans-serif; }
+  #bar input { flex: 1; }
+  #bar button { background: #1b2230; color: #dff; border: 1px solid #456; border-radius: 4px; padding: 2px 10px; cursor: pointer; }
+  body.rec #bar, body.play #bar { display: none; }
+  #msg { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); color: #dff; font: 18px -apple-system, "PingFang SC", sans-serif; text-align: center; }
+  #menu { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(5, 8, 14, .72); color: #e8f2ff; font: 15px/1.6 -apple-system, "PingFang SC", sans-serif; }
+  body.play #menu.show { display: flex; }
+  #menu .box { background: #0f1520; border: 1px solid #2c3a50; border-radius: 10px; padding: 22px 28px; max-width: 560px; }
+  #menu h2 { margin: 0 0 6px; font-size: 22px; }
+  #menu .k { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid #4a5a72; border-radius: 4px; text-align: center; margin-right: 4px; font-size: 13px; }
+  #menu button { margin-top: 14px; font-size: 16px; padding: 8px 22px; background: #2a7; color: #fff; border: 0; border-radius: 6px; cursor: pointer; }
+  #menu select { font-size: 14px; background: #1b2230; color: #dff; border: 1px solid #456; border-radius: 4px; padding: 2px 6px; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="gl"></canvas>
+  <canvas id="hud"></canvas>
+  <div id="msg">加载中…</div>
+  <div id="bar"><button id="play">暂停</button><input id="seek" type="range" min="0" max="1000" value="0"><span id="clock">0.0</span><button id="speed">1×</button><span style="color:#8a96a8">1 导播 · 2 跟拍（Q/E 换人）· 3 全景</span></div>
+  <div id="menu"><div class="box">
+    <h2>AI 3v3 · 你也上场</h2>
+    <div>你是 <select id="me"></select>，<span id="intro">和两个 AI 队友一起打对面三个 AI。先赢 <b id="winN">4</b> 回合的队赢。</span></div>
+    <div style="margin-top:10px">
+      <span class="k">W</span><span class="k">A</span><span class="k">S</span><span class="k">D</span> 移动
+      <span class="k">Shift</span> 静步（没有脚步声）　<span class="k">C</span> 蹲　<span class="k">空格</span> 跳　<span class="k">R</span> 换弹<br>
+      鼠标 瞄准，左键 开枪，右键 开镜 / 精瞄　<span class="k">G</span> 往准星处扔手雷　<span class="k">V</span> 挥刀<br>
+      <span class="k">Tab</span> 看战绩　<span class="k">Esc</span> 暂停
+    </div>
+    <div style="margin-top:8px;color:#9ab">像 CS 一样：跑着打不准，先松开方向键（或者按反方向急停）再开枪；爆头 ×4；连射会往上飘，要往下压。</div>
+    <button id="go">开始（点一下锁定鼠标）</button>
+  </div></div>
+</div>
+<script type="module" src="./cs/app.js"></script>
+</body>
+</html>
