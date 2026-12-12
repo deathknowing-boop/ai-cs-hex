@@ -4,7 +4,7 @@
 import { RULES, WEAPONS, CHARS, HITBOX, KNIFE, NADE, MOVE, ECON, BOMB } from './config.mjs';
 const BSTATE = { carried: 0, dropped: 1, planted: 2, defused: 3, exploded: 4 };
 import * as M from './map.mjs';
-import { AUGS, PICK_ROUNDS, modsOf, dealOffer, botPick } from './hex.mjs';
+import { AUGS, PICK_ROUNDS, modsOf, dealOffer, botPick, augKeys, botReroll, REROLLS } from './hex.mjs';
 import { STYLE } from './config.mjs';
 const NOMODS = modsOf([]);
 
@@ -101,7 +101,7 @@ export class Sim {
     if (this.econ) { this.money = Array(2 * this.N).fill(ECON.start); this.lossStreak = [0, 0]; }
     // 海克斯：每人身上的强化（整场保留）、生命链接攒下的血量上限、连斩层数
     this.hex = !!this.R.hex;
-    if (this.hex) { if (config.winRounds == null) this.R.winRounds = 5; this.aug = Array.from({ length: 2 * this.N }, () => []); this.bonusHp = Array(2 * this.N).fill(0); this.stacks = Array(2 * this.N).fill(0); }
+    if (this.hex) { if (config.winRounds == null) this.R.winRounds = 5; this.aug = Array.from({ length: 2 * this.N }, () => []); this.bonusHp = Array(2 * this.N).fill(0); this.stacks = Array(2 * this.N).fill(0); this.hexLv = this.R.hex3 ? 3 : this.R.hex2 ? 2 : 1; this.hex2 = this.hexLv >= 2; this.rabbit = Array(2 * this.N).fill(0); this.marchD = Array(2 * this.N).fill(0); this.rerolls = Array(2 * this.N).fill(this.hexLv >= 3 ? REROLLS : 0); }
     this.startRound();
   }
 
@@ -120,7 +120,7 @@ export class Sim {
     for (const team of this.teams) team.lineup.forEach((c, i) => {
       const sp = M.spawnFor(this.sides[team.id], i);
       const id = team.id * this.N + i, gun = buy ? buy.loadout[id].gun : CHARS[c].gun, w = WEAPONS[gun];
-      const m = this.hex ? modsOf(this.aug[id], this.bonusHp[id], !!this.R.bigSize) : this.bomb ? { ...NOMODS, ...(STYLE[c]?.m || {}) } : NOMODS;   // 经典爆破：选手风格
+      const m = this.hex ? modsOf(this.aug[id], this.bonusHp[id], !!this.R.bigSize, this.hexLv) : this.bomb ? { ...NOMODS, ...(STYLE[c]?.m || {}) } : NOMODS;   // 经典爆破：选手风格
       this.units.push({
         id, team: team.id, char: c, gun, x: sp.x, z: sp.z, vx: 0, vz: 0,
         yaw: this.sides[team.id] === 0 ? 0 : Math.PI, pitch: 0, hp: m.hp, maxHp: m.hp, alive: true, m,
@@ -133,6 +133,7 @@ export class Sim {
       for (let k = 0; k < m.chicken; k++) this.chicks.push({ id: this.chicks.length, owner: id, team: team.id, x: sp.x + (this.sides[team.id] === 0 ? 1.2 : -1.2), z: sp.z + (k - 1) * 0.7, go: 2 + k * 0.7, alive: true, path: null, age: 0, goal: null, pathAge: 0, vx: 0, vz: 0 });
       this.stats[id] ??= { id, team: team.id, char: c, gun: CHARS[c].gun, kills: 0, deaths: 0, dmg: 0, hs_kills: 0, shots: 0, hits: 0, heads: 0, first_kills: 0, trades: 0 };
     });
+    this.wells = []; this.fires = []; this.ping = [{}, {}];   // 海克斯第二批：重力井、凤凰火圈、声呐标记（team → {敌人 id: 到期时间}）
     this.nades = [];     // 飞行中 / 落地待爆的手雷
     this.spot = {};      // `${team}:${enemyId}` → 连续被看见的时间
     this.sound = [];     // 本 tick 的脚步、枪声
@@ -152,7 +153,8 @@ export class Sim {
   canSee(a, e) {
     const dx = e.x - a.x, dz = e.z - a.z, d = Math.hypot(dx, dz);
     if (d > 90) return false;
-    if (a.m.wall && this.time < 12 && d < 60) return true;   // 海克斯·透视眼
+    if (a.m.wall && this.time < (this.hexLv >= 3 ? 18 : 12) && d < 60) return true;   // 海克斯·透视眼
+    if (e.m.invis && d > (this.hexLv >= 3 ? 4 : 5) && e.sinceShot > (this.hexLv >= 3 ? 0.8 : 1.2)) return false;   // 海克斯·隐身
     if (d > 2.5 && Math.abs(angDiff(Math.atan2(dz, dx), a.yaw)) > Math.PI / 3) return false;
     const ey = bodyOf(a).eye, B = bodyOf(e);
     for (const y of [B.head, (B.b0 + B.b1) / 2, (B.l0 + B.b0) / 2]) if (M.clearLine(a.x, ey, a.z, e.x, y, e.z)) return true;
@@ -166,7 +168,7 @@ export class Sim {
       for (let team = 0; team < 2; team++) {
         if (team === e.team) continue;
         const key = team + ':' + e.id;
-        const seen = this.units.some(a => a.team === team && a.alive && this.canSee(a, e));
+        const seen = this.units.some(a => a.team === team && a.alive && this.canSee(a, e)) || (this.ping?.[team][e.id] > this.time);   // 声呐标记
         if (seen) { this.spot[key] = (this.spot[key] ?? -dt) + dt; this.vis[team].add(e.id); }
         else delete this.spot[key];
       }
@@ -337,7 +339,7 @@ export class Sim {
     u.crouch = clamp(u.crouch + clamp(wantC - u.crouch, -dt / MOVE.crouchTime, dt / MOVE.crouchTime), 0, 1);
     // 跳：只能在地上、没蹲着的时候起跳
     if (a.jump && !u.air && u.crouch < 0.3) { u.air = true; u.vy = MOVE.jumpV; this.ev({ e: 'jump', id: u.id }); }
-    let max = w.speed * u.m.spd * (u.m.last && u.hp < u.maxHp * 0.35 ? 1.3 : 1) * (u.walking ? R.walkMult : 1) * (u.tagT > 0 ? R.tagMult : 1) * (1 - (1 - MOVE.crouchMult) * u.crouch) * (w.spinUp && u.spin > 0 ? w.spinMove : 1) * (u.holdT > 0 && u.hold === 'knife' ? KNIFE.runMult : 1);
+    let max = w.speed * u.m.spd * (this.hex ? this.hexSpd(u) : 1) * (u.m.last && u.hp < u.maxHp * 0.35 ? 1.3 : 1) * (u.walking ? R.walkMult : 1) * (u.tagT > 0 ? R.tagMult : 1) * (1 - (1 - MOVE.crouchMult) * u.crouch) * (w.spinUp && u.spin > 0 ? w.spinMove : 1) * (u.holdT > 0 && u.hold === 'knife' ? KNIFE.runMult : 1);
     let tx = 0, tz = 0;
     if (dir) {
       const l = Math.hypot(dir[0], dir[1]);
@@ -362,6 +364,7 @@ export class Sim {
     }
     const sp = Math.hypot(u.vx, u.vz);
     if (sp < 0.25) u.still += dt; else u.still = 0;
+    if (u.m.march) { const k0 = Math.floor(this.marchD[u.id] / 30); this.marchD[u.id] += sp * dt; if (Math.floor(this.marchD[u.id] / 30) > k0 && k0 < 12) this.ev({ e: 'hex', k: 'march', id: u.id, n: k0 + 1 }); }
     // 跑动有脚步声（静步没有）
     if (sp > w.speed * 0.62 && !u.air) {
       u.stepT -= dt;
@@ -393,11 +396,14 @@ export class Sim {
     if (w.settle) s += (w.noscope || w.moveSpread * 0.5) * clamp(1 - u.still / w.settle, 0, 1);
     s *= 1 - (1 - MOVE.crouchSpread) * u.crouch;
     if (u.air) s += MOVE.airSpread;
+    if (u.blindT > this.time) s = s * 3 + 0.08;   // 闪光连锁：被闪了，枪乱飘
     return s * u.m.spread;
   }
   magOf(u) { return Math.round(WEAPONS[u.gun].mag * u.m.mag); }
   // 海克斯的伤害倍数：连斩层数、背水一战
-  dmgMul(u) { return (1 + 0.08 * (this.stacks?.[u.id] || 0)) * (u.m.last && u.hp < u.maxHp * 0.35 ? 1.5 : 1); }
+  dmgMul(u) { return (1 + (this.hexLv >= 3 ? 0.1 : 0.08) * (this.stacks?.[u.id] || 0)) * (u.m.last && u.hp < u.maxHp * 0.35 ? 1.5 : 1) * (u.m.dmg || 1); }
+  // 海克斯第二批的移速：肾上腺素、狡兔层数、八门遁甲爆种 / 虚弱
+  hexSpd(u) { return (u.m.adren && u.hp < 50 ? 1.35 : 1) * (1 + 0.06 * (this.rabbit?.[u.id] || 0)) * (u.m.march ? 1 + Math.min(0.6, 0.05 * Math.floor(this.marchD[u.id] / 30)) : 1) * (u.octoT > 0 ? 1.5 : u.weakT > 0 ? 0.7 : 1); }
 
   fire(u, a) {
     u.firedNow = false;
@@ -428,12 +434,23 @@ export class Sim {
     const eye = [u.x, bodyOf(u).eye, u.z];
     const rays = [];
     const hitsBy = {};
+    // 魔法子弹：每第 2 发朝看得见的最近敌人胸口飞（不吃散布和后坐）
+    let magic = null;
+    if (u.m.magic && (u.shotN = (u.shotN || 0) + 1) % 2 === 0) {
+      let best = 1e9;
+      for (const e of this.units) {
+        if (!e.alive || e.team === u.team || !this.vis[u.team].has(e.id)) continue;
+        const B = bodyOf(e), cy = (B.b0 + B.b1) / 2, dd = Math.hypot(e.x - u.x, e.z - u.z);
+        if (dd < best && dd < 60 && M.clearLine(eye[0], eye[1], eye[2], e.x, cy, e.z)) { best = dd; magic = [e.x - eye[0], cy - eye[1], e.z - eye[2]]; }
+      }
+      if (magic) { const l = Math.hypot(...magic); magic = magic.map(v => v / l); }
+    }
     for (let p = 0; p < w.pellets; p++) {
       // 均匀圆盘内取一个偏移
       const rr = spread * Math.sqrt(this.rng()), th = this.rng() * Math.PI * 2;
       const oy = rec[0] + Math.cos(th) * rr + u.errE * Math.cos(u.errA) + (u.wobY || 0);
       const op = rec[1] + Math.sin(th) * rr + u.errE * Math.sin(u.errA) + (u.wobP || 0) * 0.7;
-      const d = dirOf(u.yaw + oy, u.pitch + op);
+      const d = magic && p === 0 ? magic : dirOf(u.yaw + oy, u.pitch + op);
       const range = 120;
       const wh = M.rayWorld(eye[0], eye[1], eye[2], d[0], d[1], d[2], range);
       let tEnd = wh ? wh.t : range, hit = null;
@@ -461,8 +478,8 @@ export class Sim {
       const dmg = list.reduce((s, h) => s + h.dmg, 0);
       this.pending.push({ by: u.id, to: +id, dmg, part: head ? 'head' : list[0].part });
     }
-    u.ammo--; u.fireCd = w.interval / u.m.rof; u.spray++; u.sinceShot = 0; u.firedNow = true;
-    this.ev({ e: 'shot', by: u.id, gun: u.gun, o: [r2(eye[0]), r2(eye[1]), r2(eye[2])], rays });
+    u.ammo--; u.fireCd = w.interval / u.m.rof / (u.octoT > 0 ? 1.6 : 1); u.spray++; u.sinceShot = 0; u.firedNow = true;
+    this.ev({ e: 'shot', by: u.id, gun: u.gun, o: [r2(eye[0]), r2(eye[1]), r2(eye[2])], rays, ...(magic ? { magic: 1 } : {}) });
     this.sound.push({ kind: 'shot', team: u.team, id: u.id, x: u.x, z: u.z });
     if (u.ammo <= 0) { u.reloadT = w.reload * u.m.reload; this.ev({ e: 'reload', id: u.id }); }
   }
@@ -532,6 +549,8 @@ export class Sim {
         if (!M.clearLine(n.x, 0.4, n.z, e.x, (B.b0 + B.b1) / 2, e.z) && !M.clearLine(n.x, 0.4, n.z, e.x, B.head, e.z)) continue;
         this.pending.push({ by: n.by, to: e.id, dmg: base * Math.pow(1 - d / rad, n.kind ? 0.6 : 1.3), part: 'body', gun: n.kind === 'chick' ? 'chick' : n.kind === 'self' ? 'boom' : 'he' });
       }
+      // 重力井：普通手雷炸开后 1.2 秒内，把 8 米内的敌人往中心吸
+      if (!n.kind && by?.m.gravity) { this.wells.push({ x: n.x, z: n.z, team: by.team, until: this.time + 1.2 }); this.ev({ e: 'hex', k: 'well', id: n.by, x: r2(n.x), z: r2(n.z) }); }
       // 子母雷：主雷炸开后往四周弹出 3 颗小雷，0.5 秒后再炸
       if (!n.kind && by?.m.cluster) for (let k = 0; k < 3; k++) {
         const a = k * 2.094 + this.rng() * 0.8, r = 2.6 + this.rng() * 1.2, p = { x: n.x + Math.cos(a) * r, z: n.z + Math.sin(a) * r };
@@ -549,7 +568,10 @@ export class Sim {
       if (!v || !v.alive && !killed.has(v.id)) continue;
       const before = v.hp;
       if (before <= 0) continue;
+      if (v.m.leap && v.air) continue;   // 腾空：人在空中不受伤害
       if (v.m.buddha && p.part !== 'head') p.dmg *= 0.15;   // 不动明王
+      if (v.weakT > 0) p.dmg *= 1.4;   // 八门遁甲的虚弱期
+      if (this.hexLv >= 3 && this.ping[1 - v.team]?.[v.id] > this.time && p.gun !== 'bomb') p.dmg *= 1.2;   // 声呐标记：挨打 +20%
       const d = Math.min(before, p.dmg);
       v.hp -= p.dmg;
       v.tagT = this.R.tagTime; v.sinceHit = 0;
@@ -558,6 +580,19 @@ export class Sim {
       const att = this.units[p.by];
       if (att.m.leech && att.alive && att.team !== v.team) att.hp = Math.min(att.maxHp, att.hp + d * att.m.leech);   // 吸血鬼
       this.ev({ e: 'damage', by: p.by, to: p.to, dmg: Math.round(p.dmg), part: p.part, hp: Math.max(0, Math.ceil(v.hp)), ...(p.gun ? { gun: p.gun } : {}), ...(p.back ? { back: true } : {}) });
+      if (this.hexLv >= 3 && att.team !== v.team) {
+        // 腾空：挨打自动起跳
+        if (v.m.leap && v.hp > 0 && !v.air && this.time >= (v.leapCd || 0)) { v.leapCd = this.time + 1.6; v.air = true; v.vy = MOVE.jumpV * 1.4; v.crouch = 0; this.ev({ e: 'hex', k: 'leap', id: v.id }); }
+        // 闪光连锁：子弹打中就闪，再传给 7 米内另一个敌人
+        if (att.m.flashchain && !p.gun && this.time >= (att.flashCd || 0)) {
+          att.flashCd = this.time + 3;
+          const chain = [v.id];
+          v.blindT = this.time + 1.5;
+          const nx = this.units.filter(o => o.alive && o.team === v.team && o.id !== v.id && Math.hypot(o.x - v.x, o.z - v.z) < 7 && M.clearLine(v.x, 1.2, v.z, o.x, 1.2, o.z)).sort((a, b) => Math.hypot(a.x - v.x, a.z - v.z) - Math.hypot(b.x - v.x, b.z - v.z))[0];
+          if (nx) { nx.blindT = this.time + 1.5; chain.push(nx.id); }
+          this.ev({ e: 'hex', k: 'flash', id: att.id, ids: chain });
+        }
+      }
       if (v.hp <= 0 && !killed.has(v.id)) {
         killed.add(v.id);
         const by = this.units[p.by];
@@ -569,12 +604,28 @@ export class Sim {
         this.ev({ e: 'kill', by: p.by, id: v.id, head: p.part === 'head', gun: p.gun || by.gun, dist: r2(Math.hypot(by.x - v.x, by.z - v.z)), ...(p.back ? { back: true } : {}) });
         if (!world && this.bomb && v.id === this.bombS.carrier && this.bombS.state === 'carried') this.bombS.killer = p.by;
         if (by.m.streak && by.team !== v.team && this.stacks[p.by] < 8) { this.stacks[p.by]++; this.ev({ e: 'hex', k: 'streak', id: p.by, n: this.stacks[p.by] }); }
+        if (!world && by.team !== v.team && by.alive) {
+          if (by.m.rabbit) { this.rabbit[p.by]++; this.ev({ e: 'hex', k: 'rabbit', id: p.by, n: this.rabbit[p.by] }); }
+          if (by.m.recycle) { by.maxHp += 35; by.hp = Math.min(by.maxHp, by.hp + 35); this.bonusHp[p.by] += 35; this.ev({ e: 'hex', k: 'recycle', id: p.by }); }
+          // 咒灵操术：吸收对方一张自己没有的（会改体型、改武器的不吸）
+          if (by.m.jjk && (by.jjkN || 0) < 2) {
+            const own = this.aug[p.by], pool = this.aug[v.id].filter(a => !own.includes(a) && !['all', 'copy', 'twineng', 'jjk', 'titan', 'shrink', 'tankeng', 'basics'].includes(a));
+            if (pool.length) {
+              const a = pool[Math.floor(this.rng() * pool.length)], old = by.m;
+              own.push(a); by.jjkN = (by.jjkN || 0) + 1;
+              by.m = modsOf(own, this.bonusHp[p.by], !!this.R.bigSize, this.hexLv);
+              const dh = by.m.hp - old.hp; by.maxHp += dh; by.hp = Math.max(1, Math.min(by.maxHp, by.hp + Math.max(0, dh))); by.nades += Math.max(0, by.m.nades - old.nades);
+              this.ev({ e: 'hex', k: 'jjk', id: p.by, from: v.id, a });
+            }
+          }
+        }
       }
     }
     for (const id of killed) {
       const v = this.units[id]; v.alive = false; v.hp = 0; v.vx = v.vz = 0; v.holdT = 0; v.hold = null; v.spin = 0;
-      if (v.m.boom) { this.nades.push({ by: v.id, x: v.x, z: v.z, at: this.time + 0.3, kind: 'self', dmg: 180, radius: 6 }); this.ev({ e: 'hex', k: 'boom', id: v.id }); }
-      if (v.m.revive && !v.revived) { v.revived = true; v.reviveAt = this.time + 3; this.ev({ e: 'hex', k: 'revive_wait', id: v.id, at: r2(v.reviveAt) }); }
+      if (v.m.boom) { this.nades.push({ by: v.id, x: v.x, z: v.z, at: this.time + 0.3, kind: 'self', dmg: this.hexLv >= 3 ? 300 : 180, radius: this.hexLv >= 3 ? 7.5 : 6 }); this.ev({ e: 'hex', k: 'boom', id: v.id }); }
+      if (v.m.phoenix && !v.reborn) { v.reborn = true; v.reviveAt = this.time + 2; v.phoenixNow = true; this.ev({ e: 'hex', k: 'phoenix_wait', id: v.id, at: r2(v.reviveAt) }); }
+      else if (v.m.revive && !v.revived) { v.revived = true; v.reviveAt = this.time + 3; this.ev({ e: 'hex', k: 'revive_wait', id: v.id, at: r2(v.reviveAt) }); }
     }
   }
 
@@ -584,7 +635,7 @@ export class Sim {
     const u = {};
     for (const v of this.units) {
       u[v.id] = v.alive
-        ? [r2(v.x), r2(v.z), r3(v.yaw), r3(v.pitch), Math.ceil(v.hp), r2(Math.hypot(v.vx, v.vz)), (v.reloadT > 0 ? 1 : 0) | (v.walking ? 2 : 0) | (v.firedNow ? 4 : 0) | (v.tagT > 0 ? 8 : 0) | (v.holdT > 0 && v.hold === 'knife' ? 16 : 0) | (v.holdT > 0 && v.hold === 'nade' ? 32 : 0) | (v.air ? 64 : 0) | (v.spin > 0 ? 128 : 0) | (v.act === 'plant' ? 256 : 0) | (v.act === 'defuse' ? 512 : 0), v.ammo, r2(v.y), r2(v.crouch)]
+        ? [r2(v.x), r2(v.z), r3(v.yaw), r3(v.pitch), Math.ceil(v.hp), r2(Math.hypot(v.vx, v.vz)), (v.reloadT > 0 ? 1 : 0) | (v.walking ? 2 : 0) | (v.firedNow ? 4 : 0) | (v.tagT > 0 ? 8 : 0) | (v.holdT > 0 && v.hold === 'knife' ? 16 : 0) | (v.holdT > 0 && v.hold === 'nade' ? 32 : 0) | (v.air ? 64 : 0) | (v.spin > 0 ? 128 : 0) | (v.act === 'plant' ? 256 : 0) | (v.act === 'defuse' ? 512 : 0) | (v.m.invis && v.sinceShot > (this.hexLv >= 3 ? 0.8 : 1.2) ? 1024 : 0) | (v.octoT > 0 ? 2048 : 0) | (v.weakT > 0 ? 4096 : 0) | (v.blindT > this.time ? 8192 : 0) | (v.m.leap && v.air ? 16384 : 0), v.ammo, r2(v.y), r2(v.crouch)]
         : [r2(v.x), r2(v.z), r3(v.yaw), 0, 0, 0, 0, 0, 0, r2(v.crouch)];
       if (this.hex) u[v.id][10] = Math.ceil(v.maxHp);   // 海克斯：血量上限会涨
     }
@@ -706,13 +757,24 @@ export class Sim {
   // 结果记在 round.hex：{ offers: {id: [a,b,c]}, picks: {id: key}, gained: {id: [额外拿到的]} }
   hexPhase() {
     if (!PICK_ROUNDS.includes(this.round)) return { offers: null, picks: null, gained: null };
-    const offers = {}, picks = {}, gained = {};
+    const offers = {}, picks = {}, gained = {}, rerolled = {};
     const lineup = this.teams.flatMap(t => t.lineup);
     for (let id = 0; id < 2 * this.N; id++) {
-      offers[id] = dealOffer(this.seed, this.round, id, this.aug[id]);
-      // 外部（真实 AI）可以通过 config.hexPick(id, offer, owned, round) 自己选；返回不在 offer 里的就按规则 bot 选
-      let p = this.R.hexPick?.(id, offers[id], this.aug[id].slice(), this.round);
-      if (!offers[id].includes(p)) p = botPick(this.seed, this.round, id, CHARS[lineup[id]].gun, offers[id], this.aug[id]);
+      const gun = CHARS[lineup[id]].gun;
+      let n = 0;
+      offers[id] = dealOffer(this.seed, this.round, id, this.aug[id], this.hexLv);
+      // 外部（真实 AI / 真人）可以通过 config.hexPick(id, offer, owned, round, 剩余刷新) 自己选；返回 'reroll' 是刷新；返回不在 offer 里的就按规则 bot 选
+      let p = this.R.hexPick?.(id, offers[id], this.aug[id].slice(), this.round, this.rerolls[id]);
+      while (true) {
+        const ext = p === 'reroll' || offers[id].includes(p);
+        const want = p === 'reroll' || (!ext && botReroll(this.seed, this.round, id, gun, offers[id], this.rerolls[id]));
+        if (!want || this.rerolls[id] <= 0) break;
+        this.rerolls[id]--; n++;
+        (rerolled[id] ??= []).push(offers[id]);
+        offers[id] = dealOffer(this.seed, this.round, id, this.aug[id], this.hexLv, n);
+        p = this.R.hexPick?.(id, offers[id], this.aug[id].slice(), this.round, this.rerolls[id]);
+      }
+      if (!offers[id].includes(p)) p = botPick(this.seed, this.round, id, gun, offers[id], this.aug[id]);
       picks[id] = p;
     }
     const rng = makeRng(hashSeed(this.seed, 'hexextra', this.round));
@@ -721,14 +783,15 @@ export class Sim {
       own.push(p);
       const extra = [];
       const grab = (pool) => { pool = pool.filter(a => !own.includes(a)); if (pool.length) { const a = pool[Math.floor(rng() * pool.length)]; own.push(a); extra.push(a); } };
-      if (p === 'all') { const golds = Object.keys(AUGS).filter(a => AUGS[a].tier === 2); grab(golds); grab(golds); }
+      if (p === 'all') { const golds = augKeys(this.hexLv).filter(a => AUGS[a].tier === 2); grab(golds); grab(golds); }
+      if (p === 'twineng') for (const a of ['tankeng', 'shrink']) if (!own.includes(a)) { own.push(a); extra.push(a); }
       if (p === 'copy') {
         const enemy = [...Array(this.N).keys()].map(k => (1 - Math.floor(id / this.N)) * this.N + k).flatMap(e => this.aug[e]).filter(a => a !== 'copy' && a !== 'all');
-        if (enemy.length) grab(enemy); else grab(Object.keys(AUGS).filter(a => AUGS[a].tier === 2));
+        if (enemy.length) { grab(enemy); if (this.hexLv >= 3) grab(enemy); } else grab(augKeys(this.hexLv).filter(a => AUGS[a].tier === 2));
       }
       if (extra.length) gained[id] = extra;
     }
-    return { offers, picks, gained };
+    return { offers, picks, gained, ...(this.hexLv >= 3 ? { rerolled, rerollsLeft: this.rerolls.slice() } : {}) };
   }
   // 每 tick：再生、生命链接、复活甲、爆破小鸡
   hexTick() {
@@ -737,7 +800,49 @@ export class Sim {
       if (u.alive && u.m.regen && u.sinceHit > 3 && u.hp < u.maxHp) u.hp = Math.min(u.maxHp, u.hp + u.m.regen * dt);
       if (!u.alive && u.reviveAt && this.time + dt >= u.reviveAt) {
         u.reviveAt = 0; u.alive = true; u.hp = 60; u.tagT = 0; u.reloadT = 0; u.ammo = this.magOf(u); u.y = 0; u.air = false;
-        this.ev({ e: 'hex', k: 'revive', id: u.id });
+        if (u.phoenixNow) {   // 凤凰核心：满血起身，脚下烧 3 秒
+          u.phoenixNow = false; u.hp = u.maxHp; u.octoT = 0; u.weakT = 0;
+          const V3 = this.hexLv >= 3; this.fires.push({ x: u.x, z: u.z, by: u.id, team: u.team, until: this.time + (V3 ? 4 : 3), next: this.time + 0.5 });
+          for (const e of this.units) if (e.alive && e.team !== u.team && Math.hypot(e.x - u.x, e.z - u.z) < (V3 ? 12 : 9) && M.clearLine(u.x, 1, u.z, e.x, 1, e.z)) this.pending.push({ by: u.id, to: e.id, dmg: V3 ? 80 : 45, part: 'body', gun: 'fire' });   // 起身一圈火浪
+          this.ev({ e: 'hex', k: 'phoenix', id: u.id });
+        } else this.ev({ e: 'hex', k: 'revive', id: u.id });
+      }
+      if (!this.hex2) continue;
+      // 八门遁甲：本队第一次看见 30 米内的敌人就爆种
+      if (u.octoT > 0 && (u.octoT -= dt) <= 0) { u.maxHp -= u.octoHp; u.hp = Math.min(u.hp, u.maxHp); u.weakT = this.hexLv >= 3 ? 3 : 5; this.ev({ e: 'hex', k: 'octo_end', id: u.id }); }
+      else if (u.weakT > 0) u.weakT -= dt;
+      if (u.alive && u.m.octo && !u.octoUsed && [...this.vis[u.team]].some(i => Math.hypot(this.units[i].x - u.x, this.units[i].z - u.z) < 30)) {
+        u.octoUsed = true; const V3 = this.hexLv >= 3; u.octoT = V3 ? 8 : 6; u.octoHp = V3 ? 200 : 100; u.maxHp += u.octoHp; u.hp += u.octoHp; this.ev({ e: 'hex', k: 'octo', id: u.id });
+      }
+    }
+    if (this.hex2) {
+      const t0 = this.time, t1 = this.time + dt;
+      for (const u of this.units) {
+        if (!u.alive) continue;
+        // 军火补给：每 10 秒一颗雷，最多攒 3 颗
+        if (u.m.nadegen && Math.floor(t1 / 10) > Math.floor(t0 / 10) && u.nades < 3) { u.nades++; this.ev({ e: 'hex', k: 'nadegen', id: u.id }); }
+        // 声呐脉冲：每 6 秒标出最近的活着的敌人 1.5 秒
+        const SP = this.hexLv >= 3 ? 4 : 6;
+        if (u.m.sonar && Math.floor(t1 / SP) > Math.floor(t0 / SP)) {
+          const e = this.units.filter(o => o.alive && o.team !== u.team).sort((a, b) => Math.hypot(a.x - u.x, a.z - u.z) - Math.hypot(b.x - u.x, b.z - u.z))[0];
+          if (e) { this.ping[u.team][e.id] = t1 + (this.hexLv >= 3 ? 2 : 1.5); this.ev({ e: 'hex', k: 'sonar', id: u.id, to: e.id, d: r2(Math.hypot(e.x - u.x, e.z - u.z)) }); }
+        }
+      }
+      // 重力井：每秒往中心拉 5 米（不穿墙）
+      for (const w of this.wells) {
+        if (t1 > w.until) continue;
+        for (const e of this.units) {
+          if (!e.alive || e.team === w.team) continue;
+          const dx = w.x - e.x, dz = w.z - e.z, d = Math.hypot(dx, dz);
+          if (d > 8 || d < 0.4) continue;
+          const pull = this.hexLv >= 3 ? 7.5 : 5; e.x += dx / d * pull * dt; e.z += dz / d * pull * dt; M.pushOut(e, 0.3);
+        }
+      }
+      // 凤凰火圈：5 米内的敌人每 0.5 秒烧 15
+      for (const f of this.fires) {
+        if (t1 > f.until || t1 < f.next) continue;
+        f.next += 0.5;
+        for (const e of this.units) if (e.alive && e.team !== f.team && Math.hypot(e.x - f.x, e.z - f.z) < 5) this.pending.push({ by: f.by, to: e.id, dmg: this.hexLv >= 3 ? 25 : 15, part: 'body', gun: 'fire' });
       }
     }
     // 生命链接：每满 10 秒，自己和最近的活着的队友 +30 上限（并回 30 血），攒下的上限整场保留
@@ -745,7 +850,7 @@ export class Sim {
     if (Math.floor(t1 / 10) > Math.floor(t0 / 10)) for (const u of this.units) {
       if (!u.alive || !u.m.link) continue;
       const mate = this.units.filter(o => o !== u && o.alive && o.team === u.team).sort((a, b) => Math.hypot(a.x - u.x, a.z - u.z) - Math.hypot(b.x - u.x, b.z - u.z))[0];
-      for (const o of [u, mate]) if (o) { o.maxHp += 30; o.hp += 30; this.bonusHp[o.id] += 30; }
+      const lk = this.hexLv >= 3 ? 8 : 30; for (const o of [u, mate]) if (o) { o.maxHp += lk; o.hp += lk; this.bonusHp[o.id] += lk; }
       this.ev({ e: 'hex', k: 'link', id: u.id, to: mate ? mate.id : -1 });
     }
     // 爆破小鸡：三只分头各盯一个活着的敌人跑（4.2 米/秒），贴到 1.3 米内就炸（38 伤害、半径 2.6 米）；出发 22 秒后自己炸掉
@@ -758,7 +863,7 @@ export class Sim {
       const tgt = foes.sort((a, b) => a.id - b.id)[c.id % Math.max(1, foes.length)];
       if (!tgt || c.age > c.go + 22 || Math.hypot(tgt.x - c.x, tgt.z - c.z) < 1.3) {
         c.alive = false;
-        this.nades.push({ by: c.owner, x: c.x, z: c.z, at: this.time, kind: 'chick', dmg: 38, radius: 2.6 });
+        this.nades.push({ by: c.owner, x: c.x, z: c.z, at: this.time, kind: 'chick', dmg: this.hexLv >= 3 ? 28 : 38, radius: 2.6 });
         continue;
       }
       c.pathAge++;

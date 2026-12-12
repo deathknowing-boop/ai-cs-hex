@@ -16,7 +16,7 @@ import { create as tacticBot } from '../../cs/bots/tactic.mjs';
 import { PLAN_NAME } from '../../cs/bots/bomb_brain.mjs';
 import * as MAP from '../../cs/engine/map.mjs';
 import { CHARS, WEAPONS, RULES, STYLE } from '../../cs/engine/config.mjs';
-import { AUGS, TIER_CN, PICK_ROUNDS, dealOffer, descOf } from '../../cs/engine/hex.mjs';
+import { AUGS, TIER_CN, PICK_ROUNDS, dealOffer, descOf, CAT, REROLLS } from '../../cs/engine/hex.mjs';
 import { buildWorld, loadModels } from './world.js';
 import { buildDust } from './world_dust.js';
 import { makeGun, makeKnife, makeNade, gunKind, KIND_CN, GUN_MATS } from './guns.js';
@@ -52,7 +52,9 @@ const FIVE = Q.get('n') === '5';   // ?n=5：5v5（默认阵容见下）
 const A = (Q.get('A') || (FIVE ? 'feiyu,doubao,qwen,glm,grok' : 'feiyu,doubao,grok')).split(','), B = (Q.get('B') || (FIVE ? 'gpt,claude,gemini,kimi,minimax' : 'gpt,claude,kimi')).split(',');
 const nameA = Q.get('nameA') || teamName(A), nameB = Q.get('nameB') || teamName(B);
 function teamName(l) { return l.map(c => CHARS[c]?.name || c).join(' · '); }
-let sim = null, bots = null, human = null, makeSim = null, pickWait = null; const hexChoice = {};
+let sim = null, bots = null, human = null, makeSim = null, pickWait = null; const hexChoice = {}, hexRe = {};   // hexRe[回合] = 这回合真人刷新了几次
+const HEX_LV = +(new URLSearchParams(location.search).get('hexv') || 3);   // 真人模式的卡池版本（3 = 全部卡 + 刷新）
+const reLeft = () => (HEX_LV >= 3 ? REROLLS : 0) - Object.values(hexRe).reduce((a, b) => a + b, 0);
 let match;   // { teams, rounds, score, stats, over }
 if (PLAY) {
   const me = Q.get('me') || 'feiyu';
@@ -60,22 +62,23 @@ if (PLAY) {
   const seed = +(Q.get('seed') || Date.now() % 100000);
   // 海克斯：你自己选卡。第 1 回合的卡在开局菜单前选（选完按同一种子重建对局）；之后每个选卡回合，回合结束时先停住，选完再开下一回合
   makeSim = () => {
-    sim = new Sim({ seed, teams: [{ name: '你的队', lineup: mine }, { name: nameB, lineup: B }], humans: [0], config: { econ: ECON_ON, hex: HEX_ON, bomb: BOMB_Q, map: MAP_Q, bigSize: FIVE, hexPick: (id, offer, owned, round) => id === 0 ? hexChoice[round] : undefined } });
+    const calls = {};   // 引擎每发一次牌问一次：前 hexRe[round] 次回答「刷新」，之后回答选中的卡
+    sim = new Sim({ seed, teams: [{ name: '你的队', lineup: mine }, { name: nameB, lineup: B }], humans: [0], config: { econ: ECON_ON, hex: HEX_ON, hex2: HEX_ON && HEX_LV >= 2, hex3: HEX_ON && HEX_LV >= 3, bomb: BOMB_Q, map: MAP_Q, bigSize: FIVE, hexPick: (id, offer, owned, round) => { if (id !== 0 || hexChoice[round] == null) return undefined; const c = calls[round] = (calls[round] || 0) + 1; return c <= (hexRe[round] || 0) ? 'reroll' : hexChoice[round]; } } });
     bots = [tacticBot(sim.startInfo(0), { style: 'mixed' }), tacticBot(sim.startInfo(1), { style: Q.get('style') || 'mixed' })];
     if (HEX_ON) {
       const orig = sim.startRound.bind(sim);
-      sim.startRound = () => { const R = sim.round + 1; if (PICK_ROUNDS.includes(R) && hexChoice[R] == null) { pickWait = { round: R, offer: dealOffer(seed, R, 0, sim.aug[0]), resume: orig }; return; } orig(); };
+      sim.startRound = () => { const R = sim.round + 1; if (PICK_ROUNDS.includes(R) && hexChoice[R] == null) { pickWait = { round: R, seed, owned: sim.aug[0].slice(), offer: dealOffer(seed, R, 0, sim.aug[0], HEX_LV), resume: orig }; return; } orig(); };
     }
   };
   makeSim();
-  if (HEX_ON) pickWait = { round: 1, offer: sim.cur.hex.offers[0], first: true };
+  if (HEX_ON) pickWait = { round: 1, seed, owned: [], offer: dealOffer(seed, 1, 0, [], HEX_LV), first: true };
   match = { teams: sim.teams.map(t => ({ name: t.name, lineup: t.lineup })), get rounds() { return sim.rounds; }, get score() { return sim.score; }, get stats() { return Object.values(sim.stats); }, get over() { return sim.over; } };
   human = { id: 0, yaw: 0, pitch: 0, keys: {}, fire: false, scope: false, reloadReq: false, locked: false };
 } else if (Q.get('r')) {
   match = await (await fetch(Q.get('r'))).json();
   MAP.useMap(match.map?.name || 'tokyo');
 } else {
-  const s = new Sim({ seed: +(Q.get('seed') || 7), teams: [{ name: nameA, lineup: A }, { name: nameB, lineup: B }], config: { econ: ECON_ON, hex: HEX_ON, bomb: BOMB_Q, map: MAP_Q, bigSize: FIVE } });
+  const s = new Sim({ seed: +(Q.get('seed') || 7), teams: [{ name: nameA, lineup: A }, { name: nameB, lineup: B }], config: { econ: ECON_ON, hex: HEX_ON, hex2: HEX_ON && HEX_LV >= 2, hex3: HEX_ON && HEX_LV >= 3, bomb: BOMB_Q, map: MAP_Q, bigSize: FIVE } });
   const b = [tacticBot(s.startInfo(0), { style: Q.get('sa') || 'mixed' }), tacticBot(s.startInfo(1), { style: Q.get('sb') || 'mixed' })];
   let guard = 0;
   while (!s.over && guard++ < 100000) s.step([0, 1].map(t => b[t](s.observe(t))));
@@ -764,8 +767,53 @@ function drawFx(r, t) {
       const k = age / 1.1, s = sprite(ns++, flashTex); s.position.set(u.x, 0.2 + q * 0.45 + k * 1.2, u.z); s.scale.setScalar((1.4 - q * 0.12) * (1 - k * 0.5)); s.material.opacity = (1 - k) * 0.9; s.material.color.setRGB(1, 0.85, 0.35); s.visible = true;
     }
     if (e.k === 'link' && e.to >= 0 && age < 0.8) { const v = units[e.to].state, f = 1 - age / 0.8; for (let q = 0; q < 3; q++) streak(u.x, 1.1 + q * 0.12, u.z, v.x, 1.1 + q * 0.12, v.z, 0.3 * f, 1.6 * f, 0.6 * f); }
+    if (e.k === 'well' && age < 1.4) {   // 重力井：紫色漩涡往里收，中心一团暗紫核心
+      const k = age / 1.4, fade = Math.min(1, (1.4 - age) / 0.3);
+      for (let q = 0; q < 28; q++) {
+        const a = q * 0.449 + age * 9 * (q % 2 ? 1 : -1) * 0 + age * 8, R = (1 - ((q / 28 + age * 1.4) % 1)) * 8, s = sprite(ns++, flashTex);
+        s.position.set(e.x + Math.cos(a + q) * R, 0.25 + (q % 4) * 0.3, e.z + Math.sin(a + q) * R); s.scale.setScalar(1.3 + R * 0.08); s.material.opacity = fade; s.material.color.setRGB(0.75, 0.3, 1.6); s.visible = true;
+      }
+      for (let q = 0; q < 3; q++) { const s = sprite(ns++, flashTex); s.position.set(e.x, 0.9 + q * 0.2, e.z); s.scale.setScalar(2.6 + Math.sin(age * 20 + q) * 0.4); s.material.opacity = fade; s.material.color.setRGB(0.6, 0.15, 1.4); s.visible = true; }
+      for (let q = 0; q < 32; q++) { const a = q * 0.196 + age * 3, s = sprite(ns++, flashTex); s.position.set(e.x + Math.cos(a) * 8, 0.15, e.z + Math.sin(a) * 8); s.scale.setScalar(0.55); s.material.opacity = 0.8 * fade; s.material.color.setRGB(0.7, 0.35, 1.5); s.visible = true; }
+    }
+    if (e.k === 'sonar' && age < 1.0 && e.to >= 0) {   // 声呐：从自己身上射出一道青光，打在目标身上一圈
+      const v = units[e.to].state, f = 1 - age; if (v) { streak(u.x, 1.4, u.z, v.x, 1.2, v.z, 0.2 * f, 1.4 * f, 1.6 * f); const L = Math.hypot(v.x - u.x, v.z - u.z), n = Math.min(40, Math.ceil(L / 0.8)), hd = Math.min(1, age / 0.35); for (let q = 0; q <= n * hd; q++) { const k = q / n, s = sprite(ns++, flashTex); s.position.set(u.x + (v.x - u.x) * k, 1.4 - 0.2 * k, u.z + (v.z - u.z) * k); s.scale.setScalar(0.35); s.material.opacity = f * 0.9; s.material.color.setRGB(0.3, 1.2, 1.4); s.visible = true; } for (let q = 0; q < 2; q++) { const k = (age * 1.6 + q * 0.5) % 1, s = sprite(ns++, flashTex); s.position.set(v.x, 1.1, v.z); s.scale.setScalar(0.6 + k * 3.2); s.material.opacity = (1 - k) * 0.7; s.material.color.setRGB(0.3, 1, 1); s.visible = true; } }
+    }
+    if ((e.k === 'rabbit' || e.k === 'recycle') && age < 0.7) { const k = age / 0.7; for (let q = 0; q < 5; q++) { const s = sprite(ns++, flashTex); s.position.set(u.x + Math.cos(q * 1.26) * 0.5, 0.3 + k * 2 + q * 0.1, u.z + Math.sin(q * 1.26) * 0.5); s.scale.setScalar(0.45); s.material.opacity = 1 - k; if (e.k === 'rabbit') s.material.color.setRGB(0.7, 1, 0.9); else s.material.color.setRGB(0.4, 1, 0.45); s.visible = true; } }
+    if (e.k === 'octo' && age < 0.8) { const k = age / 0.8; for (let q = 0; q < 10; q++) { const s = sprite(ns++, fireTex); const a = q * 0.628; s.position.set(u.x + Math.cos(a) * (0.4 + k * 2.4), 0.5 + k * 0.6, u.z + Math.sin(a) * (0.4 + k * 2.4)); s.scale.setScalar(1.1 * (1 - k * 0.5)); s.material.opacity = 1 - k; s.material.color.setRGB(1, 0.35, 0.2); s.visible = true; } }
+    if (e.k === 'flash' && age < 0.7 && e.ids) {   // 闪光连锁：中弹的人头上炸一团白光，白色电弧传到下一个
+      const f = 1 - age / 0.7;
+      e.ids.forEach((id, n) => { const v = units[id].state; if (!v) return; const sc = r.hex?.scale?.[id] ?? 1; for (let q = 0; q < 3; q++) { const s = sprite(ns++, flashTex); s.position.set(v.x, 1.7 * sc + q * 0.1, v.z); s.scale.setScalar((1.8 - q * 0.4) * (0.6 + f * 0.6)); s.material.opacity = f * 0.75; s.material.color.setRGB(1.15, 1.15, 1.1); s.visible = true; }
+        if (n > 0) { const w = units[e.ids[n - 1]].state; if (w) for (let q = 0; q < 6; q++) { const k0 = q / 6, k1 = (q + 1) / 6, j = (q % 2 ? 0.35 : -0.35) * f; streak(w.x + (v.x - w.x) * k0, 1.5 + j, w.z + (v.z - w.z) * k0, w.x + (v.x - w.x) * k1, 1.5 - j, w.z + (v.z - w.z) * k1, 1.6 * f, 1.6 * f, 1.8 * f); } } });
+    }
+    if (e.k === 'leap' && age < 0.6) { const k = age / 0.6; for (let q = 0; q < 14; q++) { const a = q * 0.449, s = sprite(ns++, flashTex); s.position.set(u.x + Math.cos(a) * (0.3 + k * 2.2), 0.12, u.z + Math.sin(a) * (0.3 + k * 2.2)); s.scale.setScalar(0.7 * (1 - k) + 0.2); s.material.opacity = (1 - k) * 0.9; s.material.color.setRGB(0.6, 1.1, 1.6); s.visible = true; } }
+    if (e.k === 'jjk' && age < 1.0) {   // 咒灵操术：黑紫色的魂从死者身上飞进击杀者
+      const v = units[e.from].state; if (v) { for (let q = 0; q < 10; q++) { const k = Math.min(1, Math.max(0, age * 1.4 - q * 0.05)), s = sprite(ns++, flashTex); s.position.set(v.x + (u.x - v.x) * k, 1.2 + Math.sin(k * Math.PI) * 1.6 + q * 0.04, v.z + (u.z - v.z) * k); s.scale.setScalar(0.9 - q * 0.05); s.material.opacity = (1 - age) * 0.95; s.material.color.setRGB(0.55, 0.1, 0.9); s.visible = true; } }
+      if (age > 0.6) { const k = (age - 0.6) / 0.4; for (let q = 0; q < 8; q++) { const a = q * 0.785 + age * 6, s = sprite(ns++, flashTex); s.position.set(u.x + Math.cos(a) * 0.8, 0.4 + k * 1.6, u.z + Math.sin(a) * 0.8); s.scale.setScalar(0.6); s.material.opacity = 1 - k; s.material.color.setRGB(0.7, 0.2, 1.2); s.visible = true; } }
+    }
     if (e.k === 'streak' && age < 0.6) { const k = age / 0.6, s = sprite(ns++, flashTex); s.position.set(u.x, 2.3, u.z); s.scale.setScalar(0.6 + k); s.material.opacity = 1 - k; s.material.color.setRGB(1, 0.4, 0.3); s.visible = true; }
   } }
+  if (HEX_ON) {
+    // 凤凰核心：倒地时身上冒火、起身一圈火浪，脚下火圈烧 3 秒
+    for (const e of (r._phx ??= r.events.filter(e => e.e === 'hex' && (e.k === 'phoenix' || e.k === 'phoenix_wait')))) {
+      const age = t - e.t, U = units[e.id]; if (age < 0) continue;
+      const x = U.root.position.x, z = U.root.position.z;
+      if (e.k === 'phoenix_wait' && age < 2) for (let q = 0; q < 10; q++) { const k = ((age * 1.3 + q / 10) % 1), s = sprite(ns++, fireTex); s.position.set(x + (hrand(e.id, q) - 0.5) * 1.2, 0.2 + k * (1 + age) * 1.4, z + (hrand(e.id, q, 1) - 0.5) * 1.2); s.scale.setScalar((1.2 + age * 0.4) * (1 - k) + 0.3); s.material.opacity = (1 - k) * 0.9; s.visible = true; }
+      if (e.k !== 'phoenix' || age > 3.2) continue;
+      if (age < 0.7) { const k = age / 0.7; for (let q = 0; q < 20; q++) { const a = q * 0.314, s = sprite(ns++, fireTex); s.position.set(x + Math.cos(a) * k * 9, 0.6, z + Math.sin(a) * k * 9); s.scale.setScalar(1.8 * (1 - k) + 0.4); s.material.opacity = 1 - k; s.visible = true; } for (let q = 0; q < 6; q++) { const s = sprite(ns++, fireTex); s.position.set(x, 0.4 + q * 0.5 + k * 1.5, z); s.scale.setScalar(1.6 - q * 0.15); s.material.opacity = (1 - k) * 0.95; s.visible = true; } }
+      const fade = Math.min(1, (3.2 - age) / 0.5);
+      for (let q = 0; q < 16; q++) { const a = q * 0.3927 + age * 0.6, fl = 0.7 + 0.3 * Math.sin(age * 13 + q * 2), s = sprite(ns++, fireTex); s.position.set(x + Math.cos(a) * 5, 0.35 + fl * 0.3, z + Math.sin(a) * 5); s.scale.setScalar(0.9 * fl); s.material.opacity = 0.85 * fade; s.visible = true; }
+    }
+    // 八门遁甲：爆种时全身红金色火焰，虚弱时一圈灰蓝
+    for (const U of units) {
+      const p = U.state; if (!p?.alive) continue;
+      if (p.flags & 8192) { const s = sprite(ns++, flashTex), sc = r.hex?.scale?.[U.id] ?? 1; s.position.set(U.root.position.x, 1.75 * sc, U.root.position.z); s.scale.setScalar(1.1 + 0.3 * Math.sin(t * 30)); s.material.opacity = 0.75; s.material.color.setRGB(1.5, 1.5, 1.4); s.visible = true; }   // 被闪了：头上一团白光闪
+      if (p.flags & 16384) { const sc = r.hex?.scale?.[U.id] ?? 1; for (let q = 0; q < 6; q++) { const a = q * 1.047 + t * 5, s = sprite(ns++, flashTex); s.position.set(U.root.position.x + Math.cos(a) * 0.6 * sc, (p.y || 0) + (0.5 + q * 0.22) * sc, U.root.position.z + Math.sin(a) * 0.6 * sc); s.scale.setScalar(0.5 * sc); s.material.opacity = 0.7; s.material.color.setRGB(0.5, 1.2, 1.6); s.visible = true; } }   // 腾空无敌：青色护盾
+      if (!(p.flags & 6144)) continue;
+      const sc = r.hex?.scale?.[U.id] ?? 1, x = U.root.position.x, z = U.root.position.z, burst = p.flags & 2048;
+      for (let q = 0; q < (burst ? 8 : 4); q++) { const k = (t * (burst ? 2.2 : 0.8) + q / 8) % 1, a = q * 0.785 + t * 2, s = sprite(ns++, burst ? fireTex : flashTex); s.position.set(x + Math.cos(a) * 0.45 * sc, (0.2 + k * 1.9) * sc, z + Math.sin(a) * 0.45 * sc); s.scale.setScalar((burst ? 0.75 : 0.45) * (1 - k * 0.6) * sc); s.material.opacity = (1 - k) * (burst ? 0.9 : 0.45); if (burst) s.material.color.setRGB(1, 0.45, 0.25); else s.material.color.setRGB(0.45, 0.55, 0.8); s.visible = true; }
+    }
+  }
   const i1 = Math.floor(t / tick);
   for (let j = Math.max(0, i1 - 30); j <= i1 + 1; j++) for (const e of r.evAt?.[j] || []) {
     const age = t - e.t;
@@ -787,6 +835,15 @@ function drawFx(r, t) {
         s.position.set(m.x + (hrand(seed, q, 5) - 0.5) * 0.15 * k, m.y + k * 0.35 + q * 0.04, m.z + (hrand(seed, q, 6) - 0.5) * 0.15 * k);
         s.scale.setScalar(0.12 + k * (0.5 + q * 0.15)); s.material.opacity = (1 - k) * (1 - k) * 0.4; s.material.rotation = q + k; s.visible = true;
       }
+    }
+    // 魔法子弹：一道紫色拐弯光
+    if (e.magic && age < 0.45) {
+      const ray = e.rays[0], f = 1 - age / 0.45, N = 8;
+      const mx = (m.x + ray[0]) / 2, mz = (m.z + ray[2]) / 2, side = 1.2;
+      const px = (q) => { const k = q / N, bx = m.x + (ray[0] - m.x) * k, bz = m.z + (ray[2] - m.z) * k, w = Math.sin(k * Math.PI) * side; const L = Math.hypot(ray[0] - m.x, ray[2] - m.z) || 1; return [bx - (ray[2] - m.z) / L * w, m.y + (ray[1] - m.y) * k + Math.sin(k * Math.PI) * 0.4, bz + (ray[0] - m.x) / L * w]; };
+      for (let q = 0; q < N; q++) { const a = px(q), b = px(q + 1); streak(a[0], a[1], a[2], b[0], b[1], b[2], 1.3 * f, 0.4 * f, 1.8 * f); }
+      const head = Math.min(1, age / 0.12) * 3 * N; for (let q = 0; q <= head && q <= 3 * N; q++) { const a = px(q / 3), s = sprite(ns++, flashTex); s.position.set(a[0], a[1], a[2]); s.scale.setScalar(0.32 + 0.25 * f); s.material.opacity = f * 0.95; s.material.color.setRGB(0.85, 0.35, 1.5); s.visible = true; }
+      if (age < 0.2) { const s = sprite(ns++, flashTex); s.position.set(ray[0], ray[1], ray[2]); s.scale.setScalar(0.9); s.material.opacity = 1 - age / 0.2; s.material.color.setRGB(0.8, 0.4, 1); s.visible = true; }
     }
     // 弹道
     if (age < 0.07) {
@@ -1477,6 +1534,7 @@ const SND = { glock: 'cs-glock', usp: 'cs-usp', ak47: 'cs-ak47', m4a1: 'cs-m4a1'
 const AMB = MAP_Q === 'dust' ? ['ambience-desert.wav', 0.3] : ['ambience-rain-city.wav', 0.18];   // 沙城白天：风；新东京：雨夜
 const SHOT_VOL = { glock: 0.8, usp: 0.7, ak47: 0.95, m4a1: 0.85, awp: 1.35, deagle: 1.15, shotgun: 1.2, mp5: 0.7, minigun: 0.5 };
 async function audioInit() {
+  if (Q.get('mute') === '1') return;   // ?mute=1：完全不出声（自动测试默认带上）
   if (AUD.ctx || REC) return;
   AUD.ctx = new AudioContext();
   await Promise.all(Object.values(SND).map(async n => {
@@ -1903,6 +1961,7 @@ function hexBoard(r, segT, S, alpha) {
       const ry = y0 + k * rowH, tp = 2.5 + (team * NT + k) * 0.32;
       text(charOf(id).name, bx + 8 * S, ry + chh / 2 - 6 * S, 14 * S, TEAM_COL[team], 'left', 800);
       text(gunCN(id), bx + 8 * S, ry + chh / 2 + 11 * S, 10 * S, '#8a96a8', 'left', 500);
+      if (HX.rerolled?.[id]) text(`🔄 刷新×${HX.rerolled[id].length}`, bx + 8 * S, ry + chh / 2 + 25 * S, 10 * S, '#8fd8ff', 'left', 700);
       offer.forEach((a, j) => {
         const A = AUGS[a], t0 = 0.35 + k * 0.12 + j * 0.1 + team * 0.05, f = Math.max(0, Math.min(1, (segT - t0) / 0.25));
         if (f <= 0) return;
@@ -1943,7 +2002,7 @@ function hexBoard(r, segT, S, alpha) {
     const ids = [...Array(2 * NT).keys()].sort((a, b) => AUGS[HX.picks[b]].tier - AUGS[HX.picks[a]].tier);
     const id = ids[0], A = AUGS[HX.picks[id]];
     ctx.globalAlpha = alpha * Math.min(1, (segT - last) / 0.3);
-    text(`${charOf(id).name} 选了「${A.name}${A.tag ? '｜' + A.tag : ''}」：${descOf(HX.picks[id], !!match.rules?.bigSize)}`, W / 2, y0 + NT * rowH + 20 * S, 14 * S, TIER_COL[A.tier], 'center', 700);
+    text(`${charOf(id).name} 选了「${A.name}${A.tag ? '｜' + A.tag : ''}」：${descOf(HX.picks[id], !!match.rules?.bigSize, match.rules?.hex3 ? 3 : 1)}`, W / 2, y0 + NT * rowH + 20 * S, 14 * S, TIER_COL[A.tier], 'center', 700);
   }
   ctx.globalAlpha = 1;
 }
@@ -1952,39 +2011,67 @@ const _pv = new THREE.Vector3();
 // 海克斯触发提示：从伤害 / 海克斯事件推出来（不改引擎），同一人同一种 1.2 秒内只弹一次
 function procsOf(r) {
   if (r._procs) return r._procs;
-  const out = [], last = {}, augs = id => r.hex?.aug?.[id] || [];
-  const add = (t, id, key, txt, col) => { const k = id + key; if (last[k] != null && t - last[k] < 1.2) return; last[k] = t; out.push({ t, id, txt, col }); };
+  const out = [], last = {}, augs = id => r.hex?.aug?.[id] || [], V3 = !!match.rules?.hex3;
+  const LOW = { lc: 1, ft: 1, sonar: 1, recycle: 1, rabbit: 1, march: 1, link: 1, streak: 1, nadegen: 1, mg: 2, hh: 2 }, HI = { jjk: 4, revive: 4, phoenix: 4, boom: 4, revive_wait: 3, phoenix_wait: 3, octo: 3, leap: 3, flash: 3, bd: 3 };
+  const add = (t, id, key, txt, col) => { const k = id + key; if (last[k] != null && t - last[k] < (LOW[key] === 1 ? 3 : 1.2)) return; last[k] = t; out.push({ t, id, txt, col, pr: HI[key] ?? LOW[key] ?? 2, key }); };
   for (const e of r.events) {
+    if (e.e === 'shot' && e.magic) add(e.t, e.by, 'mg', '🪄 魔法子弹：拐弯了！', '#d59bff');
     if (e.e === 'damage' && e.gun !== 'bomb') {
       const va = augs(e.to), aa = augs(e.by), enemy = Math.floor(e.by / NT) !== Math.floor(e.to / NT);
       if (va.includes('buddha')) add(e.t, e.to, 'bd', e.part === 'head' ? '🛕 金身被爆头打穿！' : '🛕 金身：挡掉 85%', e.part === 'head' ? '#ff6a5a' : '#ffd84a');
       if (enemy && aa.includes('leech') && e.dmg * 0.25 >= 5) add(e.t, e.by, 'lc', `🧛 吸血 +${Math.max(1, Math.round(e.dmg * 0.25))}`, '#7dffa8');
-      if (enemy && aa.includes('headhunter') && e.part === 'head') add(e.t, e.by, 'hh', '💀 爆头专家 ×6', '#ffd84a');
+      if (enemy && aa.includes('headhunter') && e.part === 'head') add(e.t, e.by, 'hh', `💀 爆头专家 ×${V3 ? 7 : 6}`, '#ffd84a');
       if (enemy && aa.includes('foot') && e.part === 'legs') add(e.t, e.by, 'ft', '🦶 修脚 +20', '#9ff0c8');
       if (e.gun === 'chick') add(e.t, e.to, 'ck', '🐔 被小鸡炸了', '#ff9a4a');
+      if (e.gun === 'fire') add(e.t, e.to, 'fi', '🔥 被凤凰火烧了', '#ff8a3a');
     }
     if (e.e === 'hex') {
-      const T = { revive_wait: ['👼 复活甲：3 秒后起身', '#ffe08a'], revive: ['👼 复活！', '#ffe08a'], boom: ['💥 同归于尽！', '#ff7a4a'], link: ['🔗 生命链接 +30', '#9be0ff'], streak: [`⚔️ 连斩 ${e.n} 层`, '#ff8a70'] }[e.k];
+      const T = { revive_wait: ['👼 复活甲：3 秒后起身', '#ffe08a'], revive: ['👼 复活！', '#ffe08a'], boom: ['💥 同归于尽！', '#ff7a4a'], link: [`🔗 生命链接 +${V3 ? 8 : 30}`, '#9be0ff'], streak: [`⚔️ 连斩 ${e.n} 层`, '#ff8a70'],
+        phoenix_wait: ['🔥 凤凰核心：2 秒后重生', '#ffb04a'], phoenix: ['🔥 浴火重生！满血', '#ffb04a'], octo: ['🈴 八门遁甲·开！', '#ff5a4a'], octo_end: [`🈴 爆种结束，虚弱 ${V3 ? 3 : 5} 秒`, '#9fb4d8'],
+        flash: [`💫 闪光连锁 ×${e.ids?.length || 1}`, '#ffffff'], leap: ['🦘 腾空！空中无敌', '#8fe0ff'], jjk: [`👹 咒灵操术：吸走「${AUGS[e.a]?.name || ''}」`, '#c07aff'], march: [`🥾 强行军 +${(e.n || 0) * 5}%`, '#c8e6a0'],
+        well: ['🌀 重力井：吸过来！', '#c08aff'], sonar: [`📡 声呐：${Math.round(e.d)} 米外有人`, '#6ff0ff'], rabbit: [`🐇 狡兔 ${e.n} 层，移速 +${e.n * 6}%`, '#b8ffd8'], recycle: ['♻️ 战地回收 +35', '#7dff8a'], nadegen: ['📦 补给到了：+1 颗雷', '#ffd27a'] }[e.k];
       if (T) add(e.t, e.id, e.k, T[0], T[1]);
     }
   }
   return (r._procs = out);
 }
+const PROC_FS = +(Q.get('procfs') || 27);
 function hexProcs(r, t, S) {
   const W = hud.width, H = hud.height;
-  for (const p of procsOf(r)) {
-    const age = t - p.t; if (age < 0 || age > 1.6) continue;
+  // 同一人头顶只留 1 张（优先级高的、再看新的），全屏最多 4 张：团战里不再叠成一摞看不清是谁的
+  const best = {};
+  for (const p of procsOf(r)) { const age = t - p.t; if (age < 0 || age > 1.6 || p.key === 'jjk') continue; const b = best[p.id]; if (!b || p.pr > b.pr || (p.pr === b.pr && p.t > b.t)) best[p.id] = p; }
+  const shown = Object.values(best).sort((a, b) => b.pr - a.pr || b.t - a.t).slice(0, 4);
+  const placed = [];   // 已摆好的牌：两人站得近时后摆的往上让，不压在一起
+  for (const p of shown) {
+    const age = t - p.t, k = 0;
     const u = units[p.id].state, sc = r.hex?.scale?.[p.id] ?? 1; if (!u) continue;
     _pv.set(u.x, 2.35 * sc + 0.25 + age * 0.35, u.z).project(camera);
     if (_pv.z > 1 || Math.abs(_pv.x) > 1.05 || Math.abs(_pv.y) > 1.05) continue;
-    const X = (_pv.x + 1) / 2 * W, Y = (1 - _pv.y) / 2 * H, a = Math.min(1, age / 0.12, (1.6 - age) / 0.4), pop = age < 0.15 ? 1.2 - age * 1.3 : 1;
-    ctx.globalAlpha = a; ctx.font = `800 ${17 * S * pop}px -apple-system, "PingFang SC", sans-serif`;
-    const w = ctx.measureText(p.txt).width + 20 * S;
-    rrect(X - w / 2, Y - 15 * S, w, 30 * S, 15 * S, 'rgba(10,8,20,.82)');
-    ctx.strokeStyle = p.col; ctx.lineWidth = 1.5 * S; ctx.beginPath(); ctx.roundRect(X - w / 2, Y - 15 * S, w, 30 * S, 15 * S); ctx.stroke();
-    text(p.txt, X, Y + 0.5 * S, 17 * S * pop, p.col, 'center', 800);
+    const X = (_pv.x + 1) / 2 * W, a = Math.min(1, age / 0.12, (1.6 - age) / 0.4), pop = age < 0.15 ? 1.2 - age * 1.3 : 1;
+    const Y0 = (1 - _pv.y) / 2 * H - k * PROC_FS * S * 1.75;
+    const fs = PROC_FS * S * pop, ph = fs * 1.6;   // 技能牌字号（?procfs= 调，默认 27；旧版 17）
+    ctx.globalAlpha = a; ctx.font = `800 ${fs}px -apple-system, "PingFang SC", sans-serif`;
+    const w = ctx.measureText(p.txt).width + fs * 1.1;
+    let Y = Y0;
+    for (let it = 0; it < 4; it++) { const o = placed.find(q => Math.abs(q.X - X) < (q.w + w) / 2 + 4 * S && Math.abs(q.Y - Y) < (q.ph + ph) / 2 + 4 * S); if (!o) break; Y = o.Y - (o.ph + ph) / 2 - 6 * S; }
+    placed.push({ X, Y, w, ph });
+    rrect(X - w / 2, Y - ph / 2, w, ph, ph / 2, 'rgba(10,8,20,.86)');
+    ctx.strokeStyle = p.col; ctx.lineWidth = 2.5 * S; ctx.beginPath(); ctx.roundRect(X - w / 2, Y - ph / 2, w, ph, ph / 2); ctx.stroke();
+    text(p.txt, X, Y + 0.5 * S, fs, p.col, 'center', 800);
   }
   ctx.globalAlpha = 1;
+  // 改变战局的事件（咒灵操术偷牌）：屏幕下方居中一张两行结果卡，谁偷了谁的什么一眼看懂；同时只出 1 张
+  const J = r.events.filter(e => e.e === 'hex' && e.k === 'jjk' && t - e.t >= 0 && t - e.t < 2.4).pop();
+  if (J && AUGS[J.a]) {
+    const age = t - J.t, al = Math.min(1, age / 0.1, (2.4 - age) / 0.25), cw = 560 * S, ch = 92 * S, cx = W / 2, cy = H * 0.72 + (age < 0.15 ? (0.15 - age) * 120 * S : 0);
+    ctx.globalAlpha = al;
+    rrect(cx - cw / 2, cy - ch / 2, cw, ch, 14 * S, 'rgba(22,8,36,.92)');
+    ctx.strokeStyle = '#c07aff'; ctx.lineWidth = 3 * S; ctx.beginPath(); ctx.roundRect(cx - cw / 2, cy - ch / 2, cw, ch, 14 * S); ctx.stroke();
+    text(`👹 ${charOf(J.id).name} · 咒灵操术`, cx, cy - 18 * S, 30 * S, '#e2b8ff', 'center', 900);
+    text(`吸走 ${charOf(J.from).name} 的「${AUGS[J.a].icon} ${AUGS[J.a].name}」`, cx, cy + 22 * S, 23 * S, TIER_STYLE[AUGS[J.a].tier][0], 'center', 800);
+    ctx.globalAlpha = 1;
+  }
 }
 function hexFloat(r, t, S) {
   const W = hud.width, H = hud.height, j1 = Math.floor(t / tick);
@@ -2057,36 +2144,103 @@ function finalBoard(S) {
 
 // ---------- 真人模式：海克斯选卡 ----------
 const TIER_STYLE = { 1: ['#c9d2de', 'linear-gradient(160deg,#3a4250,#232a35)'], 2: ['#ffd25e', 'linear-gradient(160deg,#5a4417,#2c2310)'], 3: ['#f3a8ff', 'linear-gradient(160deg,#5b2a78,#1f3a66 60%,#205a4a)'] };
+// 参考 CS2「海克斯大乱GO」的军械库：顶栏（稀有度 + 倒计时）→ 三张卡（稀有度 / 分类、图标、名字、说明）→ 刷新（整场 2 次）→ 选完左下角弹出已装备
+const PICK_SECS = 25;
+function pickCss() {
+  if (document.getElementById('hexpick-css')) return;
+  const st = document.createElement('style'); st.id = 'hexpick-css';
+  st.textContent = `
+#hexpick{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:radial-gradient(ellipse at 50% 40%,rgba(30,22,60,.72),rgba(4,6,12,.9) 70%);z-index:50;color:#e8f0f8;font-family:inherit;user-select:none}
+#hexpick .top{width:min(900px,94vw);display:flex;align-items:flex-end;justify-content:space-between;border-bottom:1px solid #ffffff22;padding-bottom:10px}
+#hexpick .brand{font-size:12px;letter-spacing:6px;color:#b9a8ff;font-weight:800}
+#hexpick .ttl{font-size:30px;font-weight:900;letter-spacing:3px;background:linear-gradient(90deg,#fff,#d9c8ff 40%,#8fd8ff);-webkit-background-clip:text;color:transparent}
+#hexpick .sub{font-size:13px;color:#9fb0c4;margin-top:4px}
+#hexpick .clock{text-align:right;font-size:13px;color:#cfd8e4}
+#hexpick .clock b{display:block;font-size:30px;font-variant-numeric:tabular-nums;color:#fff}
+#hexpick .clock b.low{color:#ff6a5a;animation:hxblink .5s infinite alternate}
+#hexpick .cards{display:flex;gap:22px;justify-content:center;flex-wrap:wrap;perspective:900px}
+#hexpick .card{position:relative;cursor:pointer;width:236px;min-height:330px;border-radius:16px;padding:16px 16px 14px;display:flex;flex-direction:column;align-items:center;gap:10px;transition:transform .14s,box-shadow .14s;animation:hxflip .42s cubic-bezier(.2,.9,.3,1.2) both}
+#hexpick .card:hover{transform:translateY(-10px) scale(1.03)}
+#hexpick .card .hd{width:100%;display:flex;justify-content:space-between;font-size:12px;font-weight:800;letter-spacing:1px}
+#hexpick .card .hexi{width:104px;height:116px;clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);display:flex;align-items:center;justify-content:center;font-size:54px;margin-top:4px}
+#hexpick .card .nm{font-size:22px;font-weight:900;letter-spacing:1px;text-align:center}
+#hexpick .card .tg{font-size:12px;padding:2px 10px;border-radius:99px;background:#ffffff18}
+#hexpick .card .ds{font-size:14px;line-height:1.55;color:#dfe8f2;text-align:center;flex:1}
+#hexpick .card .ft{font-size:12px;color:#ffffffaa;letter-spacing:2px;border-top:1px dashed #ffffff30;width:100%;text-align:center;padding-top:8px}
+#hexpick .card.t3::before{content:'';position:absolute;inset:-3px;border-radius:18px;z-index:-1;background:conic-gradient(from var(--a,0deg),#ff8af0,#8fd8ff,#9bffb0,#ffe08a,#ff8af0);animation:hxspin 3s linear infinite}
+#hexpick .card.t3{isolation:isolate;border-color:transparent!important}
+#hexpick .card.t3::after{content:'';position:absolute;inset:0;border-radius:15px;z-index:-1;background:linear-gradient(160deg,#4a1f66,#1a2f57 60%,#173f38)}
+#hexpick .card.t3 .nm{text-shadow:0 0 12px #f3a8ff88}
+#hexpick .bot{display:flex;gap:18px;align-items:center;font-size:13px;color:#9fb0c4}
+#hexpick .re{cursor:pointer;padding:9px 18px;border-radius:10px;border:1px solid #8fd8ff88;background:#0d2236;color:#bfe9ff;font-weight:800;font-size:14px;letter-spacing:1px}
+#hexpick .re:hover{background:#163552}
+#hexpick .re.off{opacity:.35;cursor:not-allowed}
+#hexpick .owned span{display:inline-block;margin:0 3px;padding:2px 7px;border-radius:6px;background:#ffffff12;font-size:12px}
+#hextoast{position:fixed;left:24px;bottom:120px;z-index:40;display:flex;gap:12px;align-items:center;padding:12px 18px 12px 12px;border-radius:14px;color:#fff;font-family:inherit;animation:hxtoast 3.6s ease both;pointer-events:none}
+#hextoast .i{font-size:40px;width:58px;height:64px;clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);display:flex;align-items:center;justify-content:center}
+@property --a{syntax:'<angle>';inherits:false;initial-value:0deg}
+@keyframes hxspin{to{--a:360deg}}
+@keyframes hxflip{from{opacity:0;transform:rotateY(80deg) translateY(30px)}to{opacity:1;transform:none}}
+@keyframes hxblink{to{opacity:.45}}
+@keyframes hxtoast{0%{opacity:0;transform:translateX(-40px)}10%{opacity:1;transform:none}85%{opacity:1}100%{opacity:0;transform:translateY(10px)}}`;
+  document.head.appendChild(st);
+}
+let pickTimer = null;
 function showPick() {
   if (!pickWait) return;
+  pickCss();
   let box = document.getElementById('hexpick');
-  if (!box) {
-    box = document.createElement('div'); box.id = 'hexpick';
-    box.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:rgba(8,12,20,.62);z-index:50;font-family:inherit;color:#e8f0f8';
-    document.body.appendChild(box);
-  }
-  const owned = (pickWait.first ? [] : sim.aug?.[0] || []).filter(k => AUGS[k]).map(k => AUGS[k].icon + AUGS[k].name).join('　') || '无';
-  box.innerHTML = `<div style="font-size:26px;font-weight:800;letter-spacing:2px">第 ${pickWait.round} 回合 · 选一张海克斯</div>
-    <div style="font-size:13px;color:#9fb0c4">效果整场叠加　·　按 1 / 2 / 3 或点卡片　·　你已有：${owned}</div>
-    <div style="display:flex;gap:16px;flex-wrap:wrap;justify-content:center;padding:0 16px">${pickWait.offer.map((k, i) => { const a = AUGS[k], [c, bg] = TIER_STYLE[a.tier]; return `<div data-k="${k}" style="cursor:pointer;width:210px;min-height:250px;border-radius:14px;padding:18px 16px;background:${bg};border:2px solid ${c};box-shadow:0 0 24px ${c}55;display:flex;flex-direction:column;gap:10px;transition:transform .12s" onmouseover="this.style.transform='translateY(-6px)'" onmouseout="this.style.transform=''">
-      <div style="display:flex;justify-content:space-between;font-size:12px;color:${c};font-weight:700"><span>${TIER_CN[a.tier]}</span><span style="opacity:.8">[${i + 1}]</span></div>
-      <div style="font-size:48px;text-align:center;line-height:1.2">${a.icon}</div>
-      <div style="font-size:20px;font-weight:800;text-align:center;color:${c}">${a.name}</div>
-      <div style="font-size:14px;line-height:1.5;color:#dfe8f2;text-align:center">${descOf(k, FIVE)}</div></div>`; }).join('')}</div>`;
+  if (!box) { box = document.createElement('div'); box.id = 'hexpick'; document.body.appendChild(box); }
+  const w = pickWait, top = Math.max(...w.offer.map(k => AUGS[k].tier));
+  const owned = (w.owned || []).filter(k => AUGS[k]).map(k => `<span style="color:${TIER_STYLE[AUGS[k].tier][0]}">${AUGS[k].icon} ${AUGS[k].name}</span>`).join('') || '<span>还没有</span>';
+  const left = reLeft();
+  if (!w.first && w.deadline == null) w.deadline = performance.now() + PICK_SECS * 1000;
+  box.innerHTML = `<div class="top"><div><div class="brand">HEX / MAYHEM</div><div class="ttl">海克斯军械库</div>
+      <div class="sub">第 ${w.round} 回合 · 选一张，效果整场叠加 · 按 1 / 2 / 3 或点卡面${HEX_LV >= 3 ? ' · R 刷新' : ''}</div></div>
+      <div class="clock"><div style="color:${TIER_STYLE[top][0]};font-weight:800;letter-spacing:2px">本轮 · ${TIER_CN[top]}</div>${w.first ? '<b>开局</b>' : `<div>剩余 <b id="hxclock" style="display:inline">${PICK_SECS}</b> 秒</div>`}</div></div>
+    <div class="cards">${w.offer.map((k, i) => { const a = AUGS[k], [c, bg] = TIER_STYLE[a.tier]; return `<div class="card t${a.tier}" data-k="${k}" style="background:${bg};border:2px solid ${c};box-shadow:0 0 30px ${c}44;animation-delay:${i * 0.09}s">
+      <div class="hd" style="color:${c}"><span>${TIER_CN[a.tier]} / ${CAT[k] || '特殊'}</span><span style="opacity:.75">[${i + 1}]</span></div>
+      <div class="hexi" style="background:radial-gradient(circle at 50% 40%,${c}66,${c}18 70%)">${a.icon}</div>
+      <div class="nm" style="color:${c}">${a.name}</div><div class="tg">${a.tag}</div>
+      <div class="ds">${descOf(k, FIVE, HEX_LV)}</div><div class="ft">点 击 装 备</div></div>`; }).join('')}</div>
+    <div class="bot">${HEX_LV >= 3 ? `<div class="re${left > 0 ? '' : ' off'}" id="hxre">🔄 刷新 · 剩 ${left} 次</div>` : ''}<div class="owned">已有：${owned}</div></div>`;
   box.style.display = 'flex';
   box.querySelectorAll('[data-k]').forEach(el => el.onclick = () => choosePick(el.dataset.k));
-  if (pickWait.first) menu.classList.remove('show');
+  const re = document.getElementById('hxre'); if (re) re.onclick = rerollPick;
+  if (w.first) menu.classList.remove('show');
+  clearInterval(pickTimer);
+  if (!w.first) pickTimer = setInterval(() => {
+    if (pickWait !== w) return clearInterval(pickTimer);
+    const s = Math.max(0, Math.ceil((w.deadline - performance.now()) / 1000)), el = document.getElementById('hxclock');
+    if (el) { el.textContent = s; el.classList.toggle('low', s <= 5); }
+    if (s <= 0) { clearInterval(pickTimer); choosePick(w.offer[0]); }   // 时间到：自动拿第一张
+  }, 200);
   play?.(SND.swish, camera.position.x, camera.position.z, 0.5, 1.3);
+}
+function rerollPick() {
+  const w = pickWait; if (!w || reLeft() <= 0) return;
+  hexRe[w.round] = (hexRe[w.round] || 0) + 1;
+  w.offer = dealOffer(w.seed, w.round, 0, w.owned || [], HEX_LV, hexRe[w.round]);
+  showPick();
+}
+function pickToast(k) {
+  pickCss();
+  document.getElementById('hextoast')?.remove();
+  const a = AUGS[k], [c, bg] = TIER_STYLE[a.tier], el = document.createElement('div'); el.id = 'hextoast';
+  el.style.cssText = `background:${bg};border:2px solid ${c};box-shadow:0 0 24px ${c}55`;
+  el.innerHTML = `<div class="i" style="background:radial-gradient(circle,${c}77,${c}22)">${a.icon}</div><div><div style="font-size:12px;color:${c};font-weight:800;letter-spacing:2px">已装备 · ${TIER_CN[a.tier]} / ${CAT[k] || '特殊'}</div><div style="font-size:20px;font-weight:900">${a.name}</div><div style="font-size:12px;color:#dfe8f2;max-width:300px">${descOf(k, FIVE, HEX_LV)}</div></div>`;
+  document.body.appendChild(el); setTimeout(() => el.remove(), 3700);
 }
 function choosePick(k) {
   if (!pickWait || !pickWait.offer.includes(k)) return;
-  const w = pickWait; pickWait = null; hexChoice[w.round] = k;
+  const w = pickWait; pickWait = null; hexChoice[w.round] = k; clearInterval(pickTimer);
   document.getElementById('hexpick').style.display = 'none';
   try { play?.(SND.card, camera.position.x, camera.position.z, 0.5, 1.2); } catch {}
+  pickToast(k);
   if (w.first) { makeSim(); menu.classList.add('show'); }
   else { w.resume(); pauseUntil = performance.now() + 500; }
 }
-if (PLAY) addEventListener('keydown', (e) => { if (pickWait && /^Digit[123]$/.test(e.code)) { const k = pickWait.offer[+e.code.slice(5) - 1]; if (document.getElementById('hexpick')?.style.display === 'flex') choosePick(k); } });
+if (PLAY) addEventListener('keydown', (e) => { if (!pickWait || document.getElementById('hexpick')?.style.display !== 'flex') return; if (/^Digit[123]$/.test(e.code)) choosePick(pickWait.offer[+e.code.slice(5) - 1]); else if (e.code === 'KeyR') rerollPick(); });
 
 // ---------- 真人模式：输入 ----------
 const menu = document.getElementById('menu');
@@ -2190,8 +2344,7 @@ function drawCrosshair(S) {
   const u = sim.units[0]; if (!u.alive) return;
   const W = hud.width, H = hud.height, cx = W / 2, cy = H / 2;
   const w = WEAPONS[u.gun];
-  const sp = Math.hypot(u.vx, u.vz), mv = Math.max(0, Math.min(1, (sp - 0.6) / (w.speed - 0.6)));
-  const spread = w.spread + w.moveSpread * mv + (w.sprayInacc || 0) * u.spray;
+  const spread = sim.spreadOf(u);   // 和引擎同一套散布（含海克斯：稳如老狗、被闪、空中）
   const gap = Math.max(4 * S, Math.tan(spread) / Math.tan(camera.fov * Math.PI / 360) * H / 2);
   ctx.strokeStyle = 'rgba(120,255,170,.95)'; ctx.lineWidth = 2 * S;
   ctx.beginPath();
@@ -2199,14 +2352,28 @@ function drawCrosshair(S) {
   ctx.stroke();
   // 命中提示：刚打中人时准星外画一个 ×
   const r = sim.cur; const last = r.events.findLast?.(e => e.e === 'damage' && e.by === 0);
-  if (last && sim.time - last.t < 0.18) {
-    ctx.strokeStyle = last.part === 'head' ? 'rgba(255,90,90,1)' : 'rgba(255,255,255,.95)';
-    ctx.beginPath(); for (const [dx, dy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) { ctx.moveTo(cx + dx * 6 * S, cy + dy * 6 * S); ctx.lineTo(cx + dx * 13 * S, cy + dy * 13 * S); } ctx.stroke();
+  if (last && sim.time - last.t < 0.22) {
+    const big = Math.min(1, last.dmg / 80), k = (sim.time - last.t) / 0.22, r0 = (6 + 4 * k) * S, r1 = r0 + (7 + 9 * big) * S;
+    ctx.strokeStyle = last.part === 'head' ? `rgba(255,80,70,${1 - k * 0.5})` : `rgba(255,255,255,${1 - k * 0.5})`; ctx.lineWidth = (2 + big * 1.5) * S;
+    ctx.beginPath(); for (const [dx, dy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) { ctx.moveTo(cx + dx * r0, cy + dy * r0); ctx.lineTo(cx + dx * r1, cy + dy * r1); } ctx.stroke();
+    text(`-${last.dmg}`, cx + 22 * S, cy - 20 * S - k * 10 * S, (14 + big * 8) * S, last.part === 'head' ? '#ff6a5a' : '#fff', 'left', 900);
+  }
+  // 击杀横幅：准星下方「击杀 名字」，连杀显示双杀 / 三杀……
+  const myK = r.events.filter(e => e.e === 'kill' && e.by === 0 && Math.floor(e.id / NT) !== 0), lk = myK.at(-1);
+  if (lk && sim.time - lk.t < 1.6) {
+    const a = Math.min(1, (1.6 - (sim.time - lk.t)) / 0.3), pop = 1 + Math.max(0, 0.25 - (sim.time - lk.t)) * 1.6, n = myK.length;
+    const tag = n >= 5 ? '五杀！' : ['', '', '双杀', '三杀', '四杀'][n] || '';
+    ctx.globalAlpha = a;
+    rrect(cx - 130 * S, cy + 70 * S, 260 * S, 46 * S * pop, 10 * S, 'rgba(120,10,10,.78)');
+    text(`${lk.head ? '💀 爆头击杀' : '✖ 击杀'}  ${charOf(lk.id).name}`, cx, cy + 86 * S * pop, 19 * S * pop, '#fff', 'center', 900);
+    if (tag) text(tag, cx, cy + 106 * S * pop, 13 * S, '#ffd84a', 'center', 900);
+    ctx.globalAlpha = 1;
   }
   // 血量和子弹
   rrect(W / 2 - 160 * S, H - 58 * S, 320 * S, 42 * S, 8 * S, 'rgba(8,12,20,.7)');
-  text(`${Math.ceil(u.hp)}`, W / 2 - 140 * S, H - 37 * S, 24 * S, u.hp > 30 ? '#fff' : '#ff5a5a', 'left', 800);
-  text('血', W / 2 - 96 * S, H - 33 * S, 12 * S, '#8a96a8');
+  { const f = Math.max(0, Math.min(1, u.hp / u.maxHp)); rrect(W / 2 - 152 * S, H - 22 * S, 96 * S, 4 * S, 2 * S, '#ffffff22'); rrect(W / 2 - 152 * S, H - 22 * S, 96 * S * f, 4 * S, 2 * S, f > 0.3 ? '#6fe08a' : '#ff5a5a'); }
+  text(`${Math.ceil(u.hp)}`, W / 2 - 140 * S, H - 39 * S, 24 * S, u.hp > u.maxHp * 0.3 ? '#fff' : '#ff5a5a', 'left', 800);
+  text(`/${Math.ceil(u.maxHp)}`, W / 2 - 140 * S + ctx.measureText(`${Math.ceil(u.hp)}`).width + 2 * S, H - 35 * S, 11 * S, '#8a96a8', 'left', 600);
   text(u.reloadT > 0 ? '换弹中…' : `${u.ammo} / ${w.mag}`, W / 2 + 140 * S, H - 37 * S, 22 * S, u.ammo <= w.mag * 0.25 ? '#ffc04d' : '#fff', 'right', 800);
   text(gunCN(u.id) + (u.walking ? ' · 静步' : '') + (u.crouch > 0.5 ? ' · 蹲' : ''), W / 2, H - 37 * S, 12 * S, '#8a96a8', 'center');
   text(`手雷 ×${u.nades}  [G]`, W / 2, H - 22 * S, 11 * S, u.nades > 0 ? '#c8d2e0' : '#5a6474', 'center');
@@ -2233,6 +2400,8 @@ function drawCrosshair(S) {
     ctx.strokeStyle = `rgba(255,50,40,${0.85 * al})`; ctx.lineWidth = 7 * S; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.arc(cx, cy, R0, a - 0.32, a + 0.32); ctx.stroke(); ctx.lineCap = 'butt';
   }
+  // 被闪光连锁闪到：整屏发白
+  if (u.blindT > sim.time) { ctx.fillStyle = `rgba(255,255,250,${Math.min(0.85, (u.blindT - sim.time) / 1.5 * 0.9)})`; ctx.fillRect(0, 0, W, H); }
   // 受伤时屏幕边缘发红
   const hurt = r.events.findLast?.(e => e.e === 'damage' && e.to === 0);
   if (hurt && sim.time - hurt.t < 0.4) {
@@ -2388,7 +2557,9 @@ function renderAt(r, t, seg, camFn) {
   // 镜头被墙逼得贴到人背上时（泰坦体型尤其明显），把离镜头太近的人淡成半透明，别挡满屏幕
   for (const U of units) {
     const sc = r.hex?.scale?.[U.id] ?? 1, d = Math.hypot(camera.position.x - U.root.position.x, CAM_LIFT ? Math.max(0, camera.position.y - 1.75 * sc) : 0, camera.position.z - U.root.position.z);   // 镜头抬高了就不用淡
-    const op = window.__camOverride ? 1 : Math.max(0.2, Math.min(1, (d - 0.9 * sc) / (1.4 * sc)));
+    const camOp = window.__camOverride ? 1 : Math.max(0.2, Math.min(1, (d - 0.9 * sc) / (1.4 * sc)));
+    const inv = HEX_ON && U.state?.alive && (U.state.flags & 1024) ? 0.18 + 0.06 * Math.sin(t * 9) : 1;   // 海克斯·隐身：半透明，带一点闪
+    const op = camOp * inv;
     if (U._op === op) continue;
     U._op = op;
     if (!U._mats) { U._mats = []; U.root.traverse(o => { if (o.isMesh) for (const m of [].concat(o.material)) if (!U._mats.includes(m)) U._mats.push(m); }); }
@@ -2397,7 +2568,7 @@ function renderAt(r, t, seg, camFn) {
       const t1 = op < 1 || m.userData.wasT; if (m.transparent !== t1) { m.transparent = t1; m.needsUpdate = true; }
       m.opacity = m.userData.op0 * op; m.depthWrite = m.userData.wasT ? m.userData.dw0 : true;
     }
-    U.root.visible = op > 0.3;
+    U.root.visible = camOp > 0.3;
   }
   // 镜头附近有人开大枪（狙 / 沙鹰 / 霰弹）：画面轻轻一震
   if (!PLAY && !window.__camOverride) {
@@ -2444,7 +2615,7 @@ function drawRadar(r, t) {
       g.font = `900 ${14 * S}px -apple-system, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = 'rgba(255,120,100,.95)'; g.fillText(k, sx, sy);
     }
   }
-  ctx.drawImage(radarBg, x0, y0);
+  if (radarBg.width && radarBg.height) ctx.drawImage(radarBg, x0, y0);   // 窗口被隐藏（宽高 0）时跳过，不然整个循环报错停住
   const f = r.frames[Math.min(r.frames.length - 1, Math.max(0, Math.floor(t / tick)))];
   const seen = PLAY ? new Set(f.vis?.[0] || []) : null, focus = PLAY ? 0 : camShows ?? r.cam?.focus?.[Math.min(r.cam.focus.length - 1, Math.floor(t / tick))];
   if (BOMB_ON && f.bomb && f.bomb[0] !== 0 && f.bomb[0] !== 4) {   // 掉在地上 / 已下的包
